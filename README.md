@@ -133,13 +133,12 @@ Internal ladder (one seat vs two of the other): PIMC standard beats PlanAgent **
 
 ## Results
 
-Two 2000-update CPU runs (≈1M games each, ~80 min on an 8-core laptop) plus one continuation:
+`baselines/trained_v3/` is the shipped policy: 6000 PPO updates (~3M games,
+~2.5 h on an 8-core laptop) with the rule-agent league and the late-stage
+curriculum (oracle 0.2 → 0.05). The table also lists the intermediate runs it
+grew out of (weights retrievable from git history):
 
-- `baselines/trained_v1/` — pure self-play + snapshot league: **WP 0.561** (±0.009, 3000 games) vs the cheap greedy RuleAgent.
-- `baselines/trained_v2/` — same budget with the rule-agent league.
-- `baselines/trained_v3/` — v2 continued to 6000 updates (~3M games) with the late-stage curriculum (oracle 0.2 → 0.05):
-
-| Opponent (policy seat vs two opponents) | trained_v2 @2000 | trained_v3 @6000 | games (v3) | chance |
+| Opponent (policy seat vs two opponents) | @2000 (v2 run) | @6000 (trained_v3) | games (v3) | chance |
 | :--- | :--- | :--- | :--- | :--- |
 | PlanAgent (Oracle-planning rules) | 0.427 ±0.016 | **0.468** ±0.016 | 900 | 0.333 |
 | PIMC light (8 worlds × 100 iters) | 0.363 ±0.028 | **0.383** ±0.028 | 300 | 0.333 |
@@ -147,8 +146,9 @@ Two 2000-update CPU runs (≈1M games each, ~80 min on an 8-core laptop) plus on
 | PIMC heavy (48 × 800) | 0.328 ±0.035 | **0.340** ±0.027 | 300 | 0.333 |
 
 The policy clearly beats the light search tier, edges past the standard/heavy
-tiers (training-time evals averaged ≈0.35 in the second half of the v3 run),
-and dominates the planning rule agent. Hardware notes: on Apple Silicon the
+tiers (training-time evals averaged ≈0.35 in the second half of the run), and
+dominates the planning rule agent. (v1, a pure self-play league, scored 0.561
+vs the cheap greedy RuleAgent and 0.320 vs PIMC light.) Hardware notes: on Apple Silicon the
 MPS backend works but gives no speedup at this model scale — CPU is
 recommended.
 
@@ -277,7 +277,7 @@ src/pdk/rule_agent.h  Greedy RuleAgent + strengthened PlanAgent
 src/torch_nn/       LibTorch Actor / Critic (shared policy), PPO learner, bridges
 src/algo/           Batched single-policy rollout, GAE, dual evaluation harnesses
 src/                Training entry train.cpp, standalone eval eval_main.cpp
-baselines/          trained_v1 / v2 / v3 policies + eval curves
+baselines/          trained_v3: the shipped policy + eval curves
 tools/              plot_eval.py
 tests/              Google Test suite (34 tests)
 ```
@@ -313,9 +313,10 @@ tests/              Google Test suite (34 tests)
 
 ## 训练结果
 
-`baselines/` 下三个模型（机会水位 0.333）：
+`baselines/trained_v3/` 为发布模型（6000 轮，约 300 万局）；下表同时给出
+其中间阶段（@2000，权重可从 git 历史找回）（机会水位 0.333）：
 
-| 对手（模型 1 席 vs 2 个对手） | v2 @2000 | v3 @6000 |
+| 对手（模型 1 席 vs 2 个对手） | @2000 | @6000 |
 | :--- | :--- | :--- |
 | PlanAgent 规划规则 Agent | 0.427 | **0.468**（900 局） |
 | PIMC light 8×100 | 0.363 | **0.383** |
