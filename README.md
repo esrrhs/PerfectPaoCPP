@@ -133,10 +133,11 @@ Internal ladder (one seat vs two of the other): PIMC standard beats PlanAgent **
 
 ## Results
 
-`baselines/trained_v3/` is the shipped policy: 6000 PPO updates (~3M games,
-~2.5 h on an 8-core laptop) with the rule-agent league and the late-stage
-curriculum (oracle 0.2 → 0.05). The table also lists the intermediate runs it
-grew out of (weights retrievable from git history):
+The headline run: 6000 PPO updates (~3M games, ~2.5 h on an 8-core laptop)
+with the rule-agent league and the late-stage curriculum (oracle 0.2 → 0.05).
+Trained weights are training artifacts and are intentionally NOT committed —
+they live in the `--out` directory (`actor.pt` / `critic.pt`, resumable with
+`--resume`). The table also lists the mid-run numbers at update 2000:
 
 | Opponent (policy seat vs two opponents) | @2000 (v2 run) | @6000 (trained_v3) | games (v3) | chance |
 | :--- | :--- | :--- | :--- | :--- |
@@ -153,7 +154,7 @@ MPS backend works but gives no speedup at this model scale — CPU is
 recommended.
 
 ```
-$ ./build/perfectpao_eval --ckpt baselines/trained_v3 --decks 200 --opponent pimc --worlds 16 --iters 400 --threads 8
+$ ./build/perfectpao_eval --ckpt ckpt --decks 200 --opponent pimc --worlds 16 --iters 400 --threads 8
 vs PIMC(16x400) | decks 200 games 600 | WP 0.3450 ADP +0.0731 (random-chance WP = 0.333)
 ```
 
@@ -277,7 +278,6 @@ src/pdk/rule_agent.h  Greedy RuleAgent + strengthened PlanAgent
 src/torch_nn/       LibTorch Actor / Critic (shared policy), PPO learner, bridges
 src/algo/           Batched single-policy rollout, GAE, dual evaluation harnesses
 src/                Training entry train.cpp, standalone eval eval_main.cpp
-baselines/          trained_v3: the shipped policy + eval curves
 tools/              plot_eval.py
 tests/              Google Test suite (34 tests)
 ```
@@ -313,8 +313,9 @@ tests/              Google Test suite (34 tests)
 
 ## 训练结果
 
-`baselines/trained_v3/` 为发布模型（6000 轮，约 300 万局）；下表同时给出
-其中间阶段（@2000，权重可从 git 历史找回）（机会水位 0.333）：
+主力训练为 6000 轮（约 300 万局，8 核约 2.5 小时）；**训练权重属训练产物，
+不入库**，都在各自 `--out` 目录（`actor.pt`/`critic.pt`，可 `--resume` 续训）。
+下表同时给出第 2000 轮的中间成绩（机会水位 0.333）：
 
 | 对手（模型 1 席 vs 2 个对手） | @2000 | @6000 |
 | :--- | :--- | :--- |
