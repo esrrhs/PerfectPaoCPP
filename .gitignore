@@ -45,3 +45,4 @@ train.log
 # Test leftovers
 *.pt
 !docs/**/*.pt
+__pycache__/

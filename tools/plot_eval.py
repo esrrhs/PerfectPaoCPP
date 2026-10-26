@@ -24,6 +24,8 @@ except ImportError:  # pragma: no cover
 
 def load_csv(path):
     rows = []
+    if not os.path.isfile(path):
+        return rows
     with open(path, "r", encoding="utf-8") as f:
         header = f.readline().strip().split(",")
         idx = {name: i for i, name in enumerate(header)}
