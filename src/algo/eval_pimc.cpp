@@ -20,62 +20,78 @@ namespace algo {
 namespace {
 
 // Plays one game: `policySeat` is the model, the other two seats are PIMC AIs.
-// Returns {won, payoff} from the policy seat's perspective.
+// With cfg.policyPrior set, the policy seat runs a PIMC search guided by the
+// actor's root prior instead of greedy argmax. Returns {won, payoff} from the
+// policy seat's perspective.
 std::pair<bool, double> playOneGame(torch_nn::Actor& actor, std::mutex& actorMu,
                                     const pdk::Game& proto, int policySeat,
-                                    const pdk::PimcConfig& pimcCfg,
+                                    const PimcEvalConfig& cfg,
                                     uint64_t gameSeed) {
     pdk::Game g = proto;
-    pdk::PimcAi ai(pimcCfg);
+    pdk::PimcAi ai(cfg.pimc);
     ai.reseed(gameSeed);
+    pdk::PimcConfig guidedCfg = cfg.pimc;
+    bool guided = cfg.policyPrior != nullptr;
+    if (guided) {
+        guidedCfg.rootPrior = cfg.policyPrior;
+        guidedCfg.priorWeight = cfg.priorWeight;
+    }
+    pdk::PimcAi policyAi(guidedCfg);
+    policyAi.reseed(gameSeed ^ 0x9e3779b9ULL);
     torch::NoGradGuard no_grad;
 
     std::vector<pdk::LegalOption> opts;
     int guard = 0;
     while (!g.over && guard < 10000) {
         if (g.turn == policySeat) {
-            pdk::legalOptions(g, opts);
-            if (opts.empty()) break;
-            // single-sample forward, serialized across worker threads
-            std::lock_guard<std::mutex> lk(actorMu);
-            torch::Tensor xImpT = torch::empty({1, torch_nn::kImpInput}, torch::kFloat32);
-            torch::Tensor seqT = torch::empty({1, torch_nn::kLstmSteps, torch_nn::kLstmIn}, torch::kFloat32);
-            int64_t L = static_cast<int64_t>(opts.size());
-            torch::Tensor actFeatT = torch::empty({L, torch_nn::kActionInput}, torch::kFloat32);
-            torch::Tensor actSampleT = torch::zeros({L}, torch::kLong);
-            torch::Tensor actIdT = torch::empty({L}, torch::kLong);
+            if (guided) {
+                std::vector<pdk::CardSet> legal = g.legal();
+                if (legal.empty()) break;
+                g.step(policyAi.selectMove(g, g.turn));
+            } else {
+                pdk::legalOptions(g, opts);
+                if (opts.empty()) break;
+                // single-sample forward, serialized across worker threads
+                std::lock_guard<std::mutex> lk(actorMu);
+                torch::Tensor xImpT = torch::empty({1, torch_nn::kImpInput}, torch::kFloat32);
+                torch::Tensor seqT = torch::empty({1, torch_nn::kLstmSteps, torch_nn::kLstmIn}, torch::kFloat32);
+                int64_t L = static_cast<int64_t>(opts.size());
+                torch::Tensor actFeatT = torch::empty({L, torch_nn::kActionInput}, torch::kFloat32);
+                torch::Tensor actSampleT = torch::zeros({L}, torch::kLong);
+                torch::Tensor actIdT = torch::empty({L}, torch::kLong);
 
-            pdk::EncodedState e = pdk::encodeState(g);
-            float* pXImp = xImpT.data_ptr<float>();
-            for (int j = 0; j < pdk::kNodeBin; ++j)
-                pXImp[j] = float(e.imp[static_cast<size_t>(j)]);
-            std::copy(e.scalar.begin(), e.scalar.end(), pXImp + pdk::kNodeBin);
-            float* pSeq = seqT.data_ptr<float>();
-            for (int k = 0; k < pdk::kHistoryLen; ++k) {
-                const uint8_t* src = e.imp.data() + (pdk::kStaticMatrices + k) * pdk::kCardMat;
-                float* dst = pSeq + k * pdk::kCardMat;
-                for (int j = 0; j < pdk::kCardMat; ++j) dst[j] = float(src[j]);
-            }
-            float* pActFeat = actFeatT.data_ptr<float>();
-            int64_t* pActId = actIdT.data_ptr<int64_t>();
-            for (size_t i = 0; i < opts.size(); ++i) {
-                std::memcpy(pActFeat + int64_t(i) * torch_nn::kActionInput,
-                            opts[i].feature.data(), torch_nn::kActionInput * sizeof(float));
-                pActId[i] = opts[i].abstractId;
-            }
-
-            torch::Tensor logitsT = actor->forward(xImpT, seqT, actFeatT, actSampleT, actIdT);
-            const float* row = logitsT.data_ptr<float>();
-            const pdk::LegalOption* best = &opts.front();
-            float bestVal = -1e30f;
-            for (const auto& o : opts) {
-                float v = row[o.abstractId];
-                if (v > bestVal) {
-                    bestVal = v;
-                    best = &o;
+                pdk::EncodedState e = pdk::encodeState(g);
+                float* pXImp = xImpT.data_ptr<float>();
+                for (int j = 0; j < pdk::kNodeBin; ++j)
+                    pXImp[j] = float(e.imp[static_cast<size_t>(j)]);
+                std::copy(e.scalar.begin(), e.scalar.end(), pXImp + pdk::kNodeBin);
+                float* pSeq = seqT.data_ptr<float>();
+                for (int k = 0; k < pdk::kHistoryLen; ++k) {
+                    const uint8_t* src = e.imp.data() + (pdk::kStaticMatrices + k) * pdk::kCardMat;
+                    float* dst = pSeq + k * pdk::kCardMat;
+                    for (int j = 0; j < pdk::kCardMat; ++j) dst[j] = float(src[j]);
                 }
+                float* pActFeat = actFeatT.data_ptr<float>();
+                int64_t* pActId = actIdT.data_ptr<int64_t>();
+                for (size_t i = 0; i < opts.size(); ++i) {
+                    std::memcpy(pActFeat + int64_t(i) * torch_nn::kActionInput,
+                                opts[i].feature.data(), torch_nn::kActionInput * sizeof(float));
+                    pActId[i] = opts[i].abstractId;
+                }
+
+                torch::Tensor logitsT = actor->forward(xImpT, seqT, actFeatT, actSampleT, actIdT);
+                const float* row = logitsT.data_ptr<float>();
+                const pdk::LegalOption* best = &opts.front();
+                float bestVal = -1e30f;
+                for (const auto& o : opts) {
+                    float v = row[o.abstractId];
+                    if (v > bestVal) {
+                        bestVal = v;
+                        best = &o;
+                    }
+                }
+                g.step(best->concrete);
             }
-            g.step(best->concrete);
         } else {
             std::vector<pdk::CardSet> legal = g.legal();
             if (legal.empty()) break;
@@ -132,7 +148,7 @@ PimcEvalResult evaluateAgainstPimc(torch_nn::Actor& actor,
                 int policySeat = gi % 3;
                 uint64_t gameSeed = seed + uint64_t(gi) * 7919ULL + 13ULL;
                 auto [won, payoff] = playOneGame(actor, actorMu, protos[static_cast<size_t>(deckIdx)],
-                                                 policySeat, cfg.pimc, gameSeed);
+                                                 policySeat, cfg, gameSeed);
                 if (won) wins.fetch_add(1);
                 played.fetch_add(1);
                 {

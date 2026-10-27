@@ -22,6 +22,12 @@ struct PimcEvalConfig {
     uint64_t seed = 0;           // 0 means auto seed
     pdk::PimcConfig pimc{16, 400, 1.4, 90, 1};  // strength tier
     int threads = 4;             // parallel evaluation games
+    // Optional learning-guided search for the POLICY seat: when set, the
+    // policy seat stops playing greedy argmax and instead runs a PIMC search
+    // of the same strength tier with the actor as root prior (weight
+    // `priorWeight`); the two opponent seats stay plain PIMC.
+    pdk::RootPriorProvider* policyPrior = nullptr;
+    float priorWeight = 2.0f;
     std::string csvPath = "";    // if not empty, append to CSV
     std::string saveDir = "";    // if not empty, save model + meta to disk
     int maxSnapshots = 0;        // 0 = keep all, >0 = keep most recent N

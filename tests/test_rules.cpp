@@ -413,6 +413,126 @@ static void testRuleAgentBeatsRandom() {
     CHECK(wp > 0.45);
 }
 
+static void testInferenceBuckets() {
+    // The four flat types share no bucket with anything else.
+    CHECK(inferenceBucket(MT_SINGLE, 1) == 0);
+    CHECK(inferenceBucket(MT_PAIR, 1) == 1);
+    CHECK(inferenceBucket(MT_TRIPLE, 1) == 2);
+    CHECK(inferenceBucket(MT_TRIPLE_TWO, 1) == 3);
+    // Every reachable chain length maps to a globally distinct bucket, so
+    // "could not beat X" transfers only between truly comparable tables.
+    std::set<int> seen;
+    for (int len = kMinStraight; len <= kChainRanks; ++len)
+        CHECK(seen.insert(inferenceBucket(MT_STRAIGHT, len)).second);
+    for (int len = kMinPairChain; len <= 8; ++len)
+        CHECK(seen.insert(inferenceBucket(MT_PAIR_STRAIGHT, len)).second);
+    for (int len = kMinPlane; len <= 5; ++len)
+        CHECK(seen.insert(inferenceBucket(MT_TRIPLE_STRAIGHT, len)).second);
+    for (int len = kMinPlane; len <= 4; ++len)
+        CHECK(seen.insert(inferenceBucket(MT_PLANE_SOLO, len)).second);
+    for (int len = kMinPlane; len <= 3; ++len)
+        CHECK(seen.insert(inferenceBucket(MT_PLANE_PAIR, len)).second);
+    CHECK(seen.insert(inferenceBucket(MT_BOMB, 1)).second);
+    CHECK(inferenceBucket(MT_BOMB, 1) == kInfBuckets - 1);
+    CHECK(inferenceBucket(MT_PASS, 0) == -1);
+    CHECK(inferenceBucket(MT_WRONG, 0) == -1);
+}
+
+// Forced passes are public information under must-beat: verify the tracked
+// thresholds stay sound against the passer's actual hand.
+static void testPassInference() {
+    Rng rng(777);
+    int games = 200;
+    int passEvents = 0;
+    for (int gi = 0; gi < games; ++gi) {
+        Game game;
+        game.deal(rng);
+        int guard = 0;
+        while (!game.over && guard < 500) {
+            ++guard;
+            std::vector<CardSet> legal = game.legal();
+            CHECK(!legal.empty());
+            CardSet tb = game.toBeat();
+            int pick = rng.below(static_cast<int>(legal.size()));
+            CardSet m = legal[static_cast<size_t>(pick)];
+            int mover = game.turn;
+            if (!m.empty()) {
+                game.step(m);
+                continue;
+            }
+            ++passEvents;
+            game.step(m);
+            MoveInfo info = detectMove(tb);
+            CHECK(!tb.empty());  // passes only happen when following
+            int b = inferenceBucket(info.type, info.len);
+            CHECK(b >= 0);
+            int th = game.shownBeat[static_cast<size_t>(mover)][static_cast<size_t>(b)];
+            CHECK(th <= info.rank);  // min-accumulated threshold
+            // Soundness: no bucket-b move with rank above the threshold can
+            // be generated from the passer's current hand.
+            for (const CardSet& mv : genAllMoves(game.hand[static_cast<size_t>(mover)])) {
+                MoveInfo mi = detectMove(mv);
+                if (inferenceBucket(mi.type, mi.len) == b) CHECK(mi.rank <= th);
+                if (game.shownNoBomb[static_cast<size_t>(mover)])
+                    CHECK(mi.type != MT_BOMB);
+            }
+        }
+        CHECK(game.over);
+    }
+    std::printf("  pass-inference events over %d games: %d\n", games, passEvents);
+    CHECK(passEvents > games / 2);
+}
+
+// The inference block of the node scalars: zero on a fresh deal, correct
+// seat attribution (prev slot = the seat that just passed) afterwards.
+static void testInferenceFeatures() {
+    Rng rng(4242);
+    constexpr int kInfBase = 2 * kHandHot + kBombHot + 3;
+    Game game;
+    game.deal(rng);
+    {
+        EncodedState e = encodeState(game);
+        for (int i = kInfBase; i < kImpScalars; ++i) CHECK(e.scalar[static_cast<size_t>(i)] == 0.0f);
+    }
+    int seenPass = 0;
+    int guard = 0;
+    while (seenPass == 0 && guard < 400) {
+        ++guard;
+        std::vector<CardSet> legal = game.legal();
+        CHECK(!legal.empty());
+        CardSet tb = game.toBeat();
+        int pick = -1;
+        for (size_t i = 0; i < legal.size(); ++i)
+            if (legal[i].empty()) { pick = static_cast<int>(i); break; }
+        if (pick < 0) pick = rng.below(static_cast<int>(legal.size()));
+        CardSet m = legal[static_cast<size_t>(pick)];
+        int mover = game.turn;
+        if (!m.empty()) {
+            game.step(m);
+            continue;
+        }
+        ++seenPass;
+        game.step(m);
+        CHECK(game.turn == (mover + 1) % 3);
+        CHECK(game.prevSeat() == mover);  // prev slot must attribute the pass
+        MoveInfo info = detectMove(tb);
+        int b = inferenceBucket(info.type, info.len);
+        EncodedState e = encodeState(game);
+        const float* prevBlock = e.scalar.data() + kInfBase;
+        const float* nxtBlock = prevBlock + (kInfBuckets + 1);
+        float expect = float(1 + info.rank) / float(kRanks + 1);
+        CHECK(prevBlock[b] > 0.0f && prevBlock[b] <= expect);
+        if (info.type != MT_BOMB) CHECK(prevBlock[kInfBuckets] == 1.0f);
+        // both blocks stay inside the encoding range
+        for (int i = 0; i < kInfScalars; ++i) {
+            float v = e.scalar[static_cast<size_t>(kInfBase + i)];
+            CHECK(v >= 0.0f && v <= 1.0f);
+        }
+        (void)nxtBlock;
+    }
+    CHECK(seenPass > 0);
+}
+
 TEST(RulesTest, Detect) { testDetect(); }
 TEST(RulesTest, Generator) { testGenerator(); }
 TEST(RulesTest, Oracle) { testOracle(); }
@@ -421,5 +541,8 @@ TEST(RulesTest, ReportSingle) { testReportSingle(); }
 TEST(RulesTest, RandomGames) { testRandomGames(); }
 TEST(RulesTest, ShutdownDouble) { testShutdownDouble(); }
 TEST(RulesTest, Features) { testFeatures(); }
+TEST(RulesTest, InferenceBuckets) { testInferenceBuckets(); }
+TEST(RulesTest, PassInference) { testPassInference(); }
+TEST(RulesTest, InferenceFeatures) { testInferenceFeatures(); }
 TEST(RulesTest, RuleAgent) { testRuleAgent(); }
 TEST(RulesTest, RuleAgentBeatsRandom) { testRuleAgentBeatsRandom(); }

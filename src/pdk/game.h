@@ -30,6 +30,18 @@ struct Game {
     bool over = false;
     int winner = -1;       // seat that emptied its hand
 
+    // Public inference from forced passes (see kInfBuckets in moves.h):
+    // shownBeat[s][b] is the lowest rank of a bucket-b table that seat s has
+    // ever passed on (kRanks = no information yet); s can never beat a
+    // bucket-b table whose rank is >= that value. shownNoBomb[s] is set once
+    // s passes on any non-bomb table (any bomb would have been forced).
+    std::array<std::array<int8_t, kInfBuckets>, 3> shownBeat = [] {
+        std::array<std::array<int8_t, kInfBuckets>, 3> a;
+        for (auto& row : a) row.fill(static_cast<int8_t>(kRanks));
+        return a;
+    }();
+    std::array<bool, 3> shownNoBomb = {};
+
     void deal(Rng& rng);
 
     // The play that must currently be beaten; empty means free lead.

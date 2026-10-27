@@ -13,6 +13,7 @@
 #include "algo/eval_rule.h"
 #include "algo/rollout.h"
 #include "pdk/game.h"
+#include "pdk/oracle.h"
 #include "pdk/pimc_ai.h"
 #include "pdk/rule_agent.h"
 #include "torch_nn/models.h"
@@ -241,4 +242,93 @@ TEST(PimcTest, EvalPimcEndToEnd) {
     EXPECT_FALSE(std::filesystem::exists(snapRoot + "/u1"));  // pruned
 
     std::filesystem::remove_all(testDir, ec);
+}
+
+// A scripted stand-in for a learned policy prior: prefer hands that decompose
+// into fewer steps after the move.
+class MinStepsPrior : public pdk::RootPriorProvider {
+public:
+    void priors(const pdk::Game& g, int seat,
+                const std::vector<CardSet>& candidates,
+                std::vector<float>& out) override {
+        out.clear();
+        out.reserve(candidates.size());
+        for (const CardSet& m : candidates) {
+            CardSet after = g.hand[static_cast<size_t>(seat)];
+            after.sub(m);
+            out.push_back(-float(minSteps(after)));
+        }
+    }
+};
+
+// The root-prior hook must be live: when the search budget is smaller than
+// the candidate count, the prior decides WHICH moves get searched at all, so
+// a strong prior measurably changes decisions.
+TEST(PimcTest, GuidedRootPriorChangesSearch) {
+    MinStepsPrior prior;
+    PimcConfig cfg = PimcLight();
+    cfg.worlds = 2;
+    cfg.iterations = 8;  // below the typical candidate count
+    cfg.priorWeight = 4.0f;
+    cfg.rootPrior = &prior;
+    PimcConfig plainCfg = cfg;
+    plainCfg.rootPrior = nullptr;
+    Rng rng(99);
+    int states = 0, diffs = 0;
+    for (int gi = 0; gi < 120; ++gi) {
+        Game g;
+        g.deal(rng);
+        for (int k = 0; k < 6 && !g.over; ++k) {
+            std::vector<CardSet> legal = g.legal();
+            g.step(legal[rng.below(int(legal.size()))]);
+        }
+        if (g.over) continue;
+        std::vector<CardSet> legal = g.legal();
+        if (legal.size() < 2) continue;
+        PimcAi plain(plainCfg);
+        plain.reseed(uint64_t(1000 + gi));
+        PimcAi guided(cfg);
+        guided.reseed(uint64_t(1000 + gi));
+        auto a = plain.decide(g, g.turn);
+        auto b = guided.decide(g, g.turn);
+        if (a.empty() || b.empty()) continue;
+        ++states;
+        if (a.front().move != b.front().move) ++diffs;
+    }
+    std::printf("  guided root prior changed %d/%d decisions\n", diffs, states);
+    CHECK(states >= 40);
+    CHECK(diffs > 0);
+}
+
+// Guided search stays a search agent: it must comfortably beat random play.
+TEST(PimcTest, GuidedPimcBeatsRandom) {
+    MinStepsPrior prior;
+    PimcConfig cfg = PimcLight();
+    cfg.worlds = 3;
+    cfg.iterations = 30;
+    cfg.rootPrior = &prior;
+    int games = 60, wins = 0;
+    Rng rng(7);
+    for (int gi = 0; gi < games; ++gi) {
+        Game g;
+        g.deal(rng);
+        int guidedSeat = gi % 3;
+        int guard = 0;
+        while (!g.over && guard < 1000) {
+            ++guard;
+            std::vector<CardSet> legal = g.legal();
+            if (legal.empty()) break;
+            if (g.turn == guidedSeat) {
+                PimcAi ai(cfg);
+                ai.reseed(rng.nextU64());
+                g.step(ai.selectMove(g, g.turn));
+            } else {
+                g.step(legal[rng.below(int(legal.size()))]);
+            }
+        }
+        if (g.winner == guidedSeat) ++wins;
+    }
+    double wp = double(wins) / games;
+    std::printf("  guided PIMC(3x30) vs two random agents WP %.3f\n", wp);
+    CHECK(wp > 0.55);
 }

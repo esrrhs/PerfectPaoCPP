@@ -36,6 +36,7 @@ add_library(perfectpao STATIC
   src/algo/eval_rule.cpp
   src/algo/eval_pimc.cpp
   src/torch_nn/models.cpp
+  src/torch_nn/policy_eval.cpp
   src/torch_nn/ppo_learner.cpp
   src/torch_nn/tensor_bridge.cpp
 )

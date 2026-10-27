@@ -438,6 +438,22 @@ bool beats(const CardSet& move, const CardSet& rival) {
     return a.rank > b.rank;  // single / pair / triple / triple+two
 }
 
+int inferenceBucket(int type, int len) {
+    switch (type) {
+        case MT_SINGLE: return 0;
+        case MT_PAIR: return 1;
+        case MT_TRIPLE: return 2;
+        case MT_TRIPLE_TWO: return 3;
+        case MT_STRAIGHT: return 4 + std::min(std::max(len - 5, 0), 7);
+        case MT_PAIR_STRAIGHT: return 12 + std::min(std::max(len - 2, 0), 6);
+        case MT_TRIPLE_STRAIGHT: return 19 + std::min(std::max(len - 2, 0), 3);
+        case MT_PLANE_SOLO: return 23 + std::min(std::max(len - 2, 0), 2);
+        case MT_PLANE_PAIR: return 26 + std::min(std::max(len - 2, 0), 1);
+        case MT_BOMB: return 28;
+        default: return -1;
+    }
+}
+
 std::vector<CardSet> genAllMoves(const CardSet& hand) {
     return MoveGenerator(hand).genAll();
 }

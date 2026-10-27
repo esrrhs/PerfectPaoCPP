@@ -80,6 +80,22 @@ void Game::step(const CardSet& m) {
             over = true;
             winner = turn;
         }
+    } else {
+        // A pass is forced by must-beat and therefore public: the passer
+        // holds nothing that beats the current table — no same-bucket move
+        // above its rank, and no bomb at all unless the table is a bomb
+        // (only a bigger bomb beats a bomb). Compute toBeat() before the
+        // pass lands in seq.
+        CardSet tb = toBeat();
+        if (!tb.empty()) {
+            MoveInfo info = detectMove(tb);
+            int b = inferenceBucket(info.type, info.len);
+            if (b >= 0) {
+                int8_t& th = shownBeat[turn][static_cast<size_t>(b)];
+                if (info.rank < th) th = static_cast<int8_t>(info.rank);
+            }
+            if (info.type != MT_BOMB) shownNoBomb[turn] = true;
+        }
     }
     lastMove[turn] = m;
     seq.push_back(m);

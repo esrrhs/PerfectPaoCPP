@@ -3,12 +3,18 @@
 //   pimc (default) — the PIMC + Max^N MCTS AI (DouZero-style external anchor)
 //   rule           — the strengthened Oracle-planning rule agent
 //
+// --guidance W > 0 switches the policy seat from greedy argmax to a learning-
+// guided PIMC search (same strength tier, actor softmax as root prior with
+// PUCT weight W) — the learning + search combination.
+//
 // Examples:
 //   perfectpao_eval --ckpt ckpt --decks 100 --opponent pimc --worlds 16 --iters 400
 //   perfectpao_eval --ckpt ckpt --decks 300 --opponent rule
+//   perfectpao_eval --ckpt ckpt --decks 100 --guidance 2.0 --worlds 8 --iters 100
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <mutex>
 #include <string>
 
 #include "algo/eval_common.h"
@@ -16,6 +22,7 @@
 #include "algo/eval_rule.h"
 #include "pdk/game.h"
 #include "torch_nn/models.h"
+#include "torch_nn/policy_eval.h"
 
 namespace {
 
@@ -38,6 +45,7 @@ int main(int argc, char** argv) {
     int worlds = std::atoi(argValue(argc, argv, "--worlds", "16"));
     int iters = std::atoi(argValue(argc, argv, "--iters", "400"));
     int threads = std::atoi(argValue(argc, argv, "--threads", "6"));
+    float guidance = float(std::atof(argValue(argc, argv, "--guidance", "0")));
 
     std::string actPath = ckpt + "/actor.pt";
     if (!std::filesystem::exists(actPath)) {
@@ -72,12 +80,19 @@ int main(int argc, char** argv) {
     pcfg.pimc.worlds = worlds;
     pcfg.pimc.iterations = iters;
     pcfg.threads = threads;
+    std::mutex actorMu;
+    torch_nn::ActorPriorProvider provider(actor, &actorMu);
+    if (guidance > 0) {
+        pcfg.policyPrior = &provider;
+        pcfg.priorWeight = guidance;
+    }
     auto res = algo::evaluateAgainstPimc(actor, pcfg);
     if (!res.ok) {
         std::fprintf(stderr, "eval failed: %s\n", res.error.c_str());
         return 1;
     }
-    std::printf("vs PIMC(%dx%d) | decks %d games %d | WP %.4f ADP %+.4f (random-chance WP = 0.333)\n",
-                worlds, iters, res.decks, res.games, res.wp, res.adp);
+    std::printf("vs PIMC(%dx%d%s) | decks %d games %d | WP %.4f ADP %+.4f (random-chance WP = 0.333)\n",
+                worlds, iters, guidance > 0 ? " +policy-prior" : "",
+                res.decks, res.games, res.wp, res.adp);
     return 0;
 }

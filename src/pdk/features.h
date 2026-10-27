@@ -34,7 +34,12 @@ constexpr int kImpMatrices = kStaticMatrices + kHistoryLen;  // 23
 constexpr int kImpBin = kImpMatrices * kCardMat;             // 3289
 constexpr int kHandHot = kHandSize;                          // 16
 constexpr int kBombHot = 9;
-constexpr int kImpScalars = 2 * kHandHot + kBombHot + 3;     // 44
+// Base scalars + pass-inference thresholds for both rivals: one float per
+// (seat, inference bucket) encoding the lowest rank table the seat has passed
+// on for that bucket, plus a per-seat no-bomb flag. See kInfBuckets in
+// moves.h; 0.0 = no information, (1 + rank) / (kRanks + 1) otherwise.
+constexpr int kInfScalars = 2 * (kInfBuckets + 1);
+constexpr int kImpScalars = 2 * kHandHot + kBombHot + 3 + kInfScalars;  // 104
 constexpr int kImpSize = kImpBin + kImpScalars;  // stored transition feature
 constexpr int kNodeBin = kStaticMatrices * kCardMat;  // 1144
 constexpr int kNodeSize = kNodeBin + kImpScalars;     // 1188

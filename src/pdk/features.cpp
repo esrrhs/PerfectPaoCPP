@@ -89,6 +89,21 @@ EncodedState encodeState(const Game& g) {
     e.scalar[2 * kHandHot + kBombHot + 1] = g.reported(nxt) ? 1.0f : 0.0f;
     e.scalar[2 * kHandHot + kBombHot + 2] = g.reported(prev) ? 1.0f : 0.0f;
 
+    // Pass-derived public inference for both rivals: per bucket the lowest
+    // rank table they failed to beat, plus the no-bomb flag. Encoding
+    // (1 + rank) / (kRanks + 1) keeps "shown on a rank-r table" strictly
+    // above the 0.0 no-information sentinel.
+    constexpr int kInfBase = 2 * kHandHot + kBombHot + 3;
+    for (int opp = 0; opp < 2; ++opp) {
+        int s = (opp == 0) ? prev : nxt;
+        float* dst = e.scalar.data() + kInfBase + opp * (kInfBuckets + 1);
+        for (int b = 0; b < kInfBuckets; ++b) {
+            int th = g.shownBeat[static_cast<size_t>(s)][static_cast<size_t>(b)];
+            dst[b] = (th < kRanks) ? float(1 + th) / float(kRanks + 1) : 0.0f;
+        }
+        dst[kInfBuckets] = g.shownNoBomb[static_cast<size_t>(s)] ? 1.0f : 0.0f;
+    }
+
     // perfect information extras
     cardMatrix(g.hand[prev], e.extra.data());
     cardMatrix(g.hand[nxt], e.extra.data() + kCardMat);

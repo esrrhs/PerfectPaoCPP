@@ -184,7 +184,33 @@ private:
     std::vector<Node> nodes_;
 };
 
-void runMcts(Arena& arena, int rootIdx, const PimcConfig& cfg, Rng& rng) {
+void runMcts(Arena& arena, int rootIdx, const PimcConfig& cfg, Rng& rng,
+             const std::vector<float>* rootPrior) {
+    // With a root prior, expand root children best-first so early iterations
+    // spend their budget on the policy's favorites, and keep a prior vector
+    // aligned with the reordered moves for PUCT selection below.
+    std::vector<float> sortedPrior;
+    if (rootPrior != nullptr && !rootPrior->empty()) {
+        Node& r = arena[rootIdx];
+        std::vector<int> order(r.moves.size());
+        for (size_t i = 0; i < order.size(); ++i) order[i] = static_cast<int>(i);
+        std::sort(order.begin(), order.end(), [&](int a, int b) {
+            return (*rootPrior)[static_cast<size_t>(a)] >
+                   (*rootPrior)[static_cast<size_t>(b)];
+        });
+        std::vector<CardSet> mv(r.moves.size());
+        std::vector<int> ch(r.moves.size(), -1);
+        sortedPrior.resize(r.moves.size());
+        for (size_t i = 0; i < order.size(); ++i) {
+            size_t src = static_cast<size_t>(order[i]);
+            mv[i] = std::move(r.moves[src]);
+            ch[i] = r.child[src];
+            sortedPrior[i] = (*rootPrior)[src];
+        }
+        r.moves = std::move(mv);
+        r.child = std::move(ch);
+    }
+
     std::vector<int> path;
     for (int it = 0; it < cfg.iterations; ++it) {
         path.clear();
@@ -194,6 +220,10 @@ void runMcts(Arena& arena, int rootIdx, const PimcConfig& cfg, Rng& rng) {
             Node& node = arena[cur];
             path.push_back(cur);
             if (node.winner >= 0 || node.moves.empty()) break;
+            bool atRoot = (cur == rootIdx);
+            const std::vector<float>* prior =
+                (atRoot && rootPrior != nullptr && !sortedPrior.empty())
+                    ? &sortedPrior : nullptr;
             if (node.untried < static_cast<int>(node.moves.size())) {
                 // Expansion: one new child per iteration. Copy what we need
                 // first: Arena::newNode may reallocate and invalidate the
@@ -208,7 +238,8 @@ void runMcts(Arena& arena, int rootIdx, const PimcConfig& cfg, Rng& rng) {
                 cur = childIdx;
                 break;
             }
-            // UCB1 over children for the player to move at this node.
+            // UCB1 over children for the player to move at this node; the
+            // root uses PUCT with the policy prior when one is provided.
             int player = node.st.turn;
             int bestChild = -1;
             double bestValue = -1e18;
@@ -218,10 +249,18 @@ void runMcts(Arena& arena, int rootIdx, const PimcConfig& cfg, Rng& rng) {
                 if (ci < 0) continue;
                 Node& ch = arena[ci];
                 double mean = ch.visits > 0 ? ch.util[static_cast<size_t>(player)] / ch.visits : 0.0;
-                double explore = ch.visits > 0
-                                     ? cfg.exploration * std::sqrt(logN / ch.visits)
-                                     : 1e6;
-                double v = mean + explore;
+                double v;
+                if (prior != nullptr) {
+                    v = mean + cfg.priorWeight *
+                                  double((*prior)[c]) *
+                                  std::sqrt(double(node.visits + 1)) /
+                                  double(ch.visits + 1);
+                } else {
+                    double explore = ch.visits > 0
+                                         ? cfg.exploration * std::sqrt(logN / ch.visits)
+                                         : 1e6;
+                    v = mean + explore;
+                }
                 if (v > bestValue) {
                     bestValue = v;
                     bestChild = ci;
@@ -302,6 +341,30 @@ std::vector<PimcAi::MoveStat> PimcAi::decide(const Game& g, int seat) {
     std::unordered_map<uint64_t, Stat> stats;
     stats.reserve(candidates.size() * 2);
 
+    // Optional learning-guided root prior: one provider call per decision at
+    // the real state, softmax-normalized into a PUCT prior.
+    std::vector<float> priorVec;
+    if (cfg_.rootPrior != nullptr) {
+        cfg_.rootPrior->priors(g, seat, candidates, priorVec);
+        if (priorVec.size() != candidates.size()) {
+            priorVec.clear();
+        } else {
+            float mx = -1e30f;
+            for (float p : priorVec) mx = std::max(mx, p);
+            double sum = 0.0;
+            for (float& p : priorVec) {
+                p = std::exp(p - mx);
+                sum += p;
+            }
+            if (!(sum > 0.0) || !std::isfinite(sum)) {
+                priorVec.clear();
+            } else {
+                for (float& p : priorVec) p = float(p / sum);
+            }
+        }
+    }
+    const std::vector<float>* rootPrior = priorVec.empty() ? nullptr : &priorVec;
+
     for (int w = 0; w < cfg_.worlds; ++w) {
         // shuffle the pool, deal n1 / n2 to the two opponents
         for (size_t i = pool.size(); i > 1; --i) {
@@ -322,7 +385,7 @@ std::vector<PimcAi::MoveStat> PimcAi::decide(const Game& g, int seat) {
 
         Arena arena;
         int root = arena.newNode(st);
-        runMcts(arena, root, cfg_, rng_);
+        runMcts(arena, root, cfg_, rng_, rootPrior);
 
         Node& root_ = arena[root];
         for (size_t c = 0; c < root_.moves.size(); ++c) {

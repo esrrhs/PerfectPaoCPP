@@ -11,6 +11,7 @@
 //   perfectpao_train --updates 200 --games 256 --threads 8 --out ckpt
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -45,6 +46,8 @@
 
 namespace {
 
+constexpr float kPi = 3.14159265358979323846f;
+
 struct Args {
     int updates = 100000;
     int startUpdate = 1;
@@ -56,6 +59,7 @@ struct Args {
     int minibatch = 2048;
     int snapshotEvery = 50;
     float lr = 3e-4f;
+    float lrFinal = 0.0f;   // cosine-decay floor; 0 = lr * 0.1
     float clip = 0.2f;
     float ent = 0.03f;
     float gamma = 1.0f;
@@ -63,6 +67,8 @@ struct Args {
     float targetKL = 0.03f;
     bool oracleReward = true;      // per-seat oracle step difference reward
     float oracleCoef = 0.2f;
+    float oracleFinal = -1.0f;     // coef after --oracle-switch; <0 = disabled
+    int oracleSwitch = 0;          // update after which coef = oracleFinal
     int poolSize = 16;
     int archiveSize = 16;
     int poolEvery = 20;
@@ -112,6 +118,7 @@ void parseArgs(int argc, char** argv, Args& a) {
     a.minibatch = std::atoi(argValue(argc, argv, "--mb", std::to_string(a.minibatch).c_str()));
     a.snapshotEvery = std::atoi(argValue(argc, argv, "--snapshot-every", std::to_string(a.snapshotEvery).c_str()));
     a.lr = float(std::atof(argValue(argc, argv, "--lr", "3e-4")));
+    a.lrFinal = float(std::atof(argValue(argc, argv, "--lr-final", "0")));
     a.clip = float(std::atof(argValue(argc, argv, "--clip", "0.2")));
     a.ent = float(std::atof(argValue(argc, argv, "--ent", "0.03")));
     a.gamma = float(std::atof(argValue(argc, argv, "--gamma", "1.0")));
@@ -120,6 +127,8 @@ void parseArgs(int argc, char** argv, Args& a) {
     if (hasFlag(argc, argv, "--oracle-reward")) a.oracleReward = true;
     if (hasFlag(argc, argv, "--no-oracle-reward")) a.oracleReward = false;
     a.oracleCoef = float(std::atof(argValue(argc, argv, "--oracle-coef", "0.2")));
+    a.oracleFinal = float(std::atof(argValue(argc, argv, "--oracle-final", "-1")));
+    a.oracleSwitch = std::atoi(argValue(argc, argv, "--oracle-switch", "0"));
     a.poolSize = std::atoi(argValue(argc, argv, "--pool-size", "16"));
     a.archiveSize = std::atoi(argValue(argc, argv, "--archive-size", "16"));
     a.poolEvery = std::atoi(argValue(argc, argv, "--pool-every", "20"));
@@ -218,10 +227,14 @@ int main(int argc, char** argv) {
               << " hidden=" << args.hidden
               << " lstm=" << args.lstmHidden
               << " lr=" << args.lr
+              << (args.lrFinal > 0 ? " -> " + std::to_string(args.lrFinal) : "")
               << " clip=" << args.clip
               << " ent=" << args.ent
               << " gae(gamma=" << args.gamma << ",lambda=" << args.lambda << ")"
-              << " oracle=" << (args.oracleReward ? ("yes(coef=" + std::to_string(args.oracleCoef) + ")") : "no")
+              << " oracle=" << (args.oracleReward ? ("yes(coef=" + std::to_string(args.oracleCoef) +
+                  (args.oracleSwitch > 0 ? " -> " + std::to_string(args.oracleFinal) + "@" +
+                      std::to_string(args.oracleSwitch) : "") + ")")
+                                      : "no")
               << " targetKL=" << args.targetKL
               << " league(recent=" << args.poolSize << ",archive=" << args.archiveSize
               << ",every=" << args.poolEvery
@@ -458,6 +471,18 @@ int main(int argc, char** argv) {
     for (int upd = args.startUpdate; upd <= args.updates; ++upd) {
         auto wall0 = std::chrono::steady_clock::now();
 
+        // Per-update schedules: cosine lr decay to lrFinal, oracle coef
+        // stepping down to oracleFinal after oracleSwitch. Both are pure
+        // functions of the update index, so resumes stay deterministic.
+        float effLrFinal = args.lrFinal > 0 ? args.lrFinal : args.lr * 0.1f;
+        float frac = std::min(1.0, double(upd) / double(std::max(1, args.updates)));
+        float curLr = effLrFinal + 0.5f * (args.lr - effLrFinal) *
+                                    float(1.0 + std::cos(kPi * frac));
+        float curOracle = (args.oracleSwitch > 0 && args.oracleFinal >= 0 &&
+                           upd > args.oracleSwitch)
+                              ? args.oracleFinal
+                              : args.oracleCoef;
+
         // 1. Synchronous CPU self-play rollout with the shared policy
         algo::ModelSet models{&cpuActor, &cpuCritic};
         algo::RolloutConfig rc;
@@ -468,7 +493,7 @@ int main(int argc, char** argv) {
         rc.ruleOpponentProb = args.ruleOppProb;
         rc.historicalPool = histPool.get();
         rc.oracleReward = args.oracleReward;
-        rc.oracleCoef = args.oracleCoef;
+        rc.oracleCoef = curOracle;
 
         std::array<std::vector<algo::Transition>, 3> streams;
         algo::RolloutStats rs;
@@ -492,7 +517,7 @@ int main(int argc, char** argv) {
                 try {
                     auto batchTensors = torch_nn::transitionsToBatch(
                         all, args.gamma, args.lambda, torchDevice);
-                    learner->setLr(args.lr);
+                    learner->setLr(curLr);
                     learner->setEntCoef(args.ent);
                     auto torchStats = learner->update(batchTensors);
                     ps.epochsCompleted = torchStats.epochsCompleted;
@@ -537,7 +562,7 @@ int main(int argc, char** argv) {
             rs.games, args.minibatch,
             ps.epochsCompleted, args.epochs,
             rs.wins[0], rs.wins[1], rs.wins[2], margin, pureStr.c_str(), bpg, mpg,
-            args.lr, ps.entropy, ps.vLoss, ps.lastEpochKL, ps.clipFraction,
+            curLr, ps.entropy, ps.vLoss, ps.lastEpochKL, ps.clipFraction,
             actualSamples);
         std::fflush(stdout);
 

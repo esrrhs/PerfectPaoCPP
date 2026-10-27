@@ -172,7 +172,7 @@ Built with standard CMake (C++20) and LibTorch. Works out-of-the-box on Linux, m
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 
-# Run the Google Test suite (34 tests)
+# Run the Google Test suite (39 tests)
 ctest --test-dir build --output-on-failure
 ```
 
@@ -242,11 +242,13 @@ upd 2001 | wall 2.5s learn 1.77s games 512 mb 2048 ep 2/2 | wins 149/177/186 mar
 | `--epochs N` | 2 | PPO epochs per batch |
 | `--mb N` | 2048 | PPO minibatch size |
 | `--lr N` | 3e-4 | Adam learning rate |
+| `--lr-final N` | lr×0.1 | Cosine-decay lr floor (lr anneals `--lr` → `--lr-final` over the run) |
 | `--ent N` | 0.03 | Policy entropy coefficient |
 | `--clip N` | 0.2 | PPO ratio clip ε |
 | `--target-kl N` | 0.03 | KL early-stop threshold |
 | `--gamma / --lambda` | 1.0 / 0.95 | GAE parameters |
-| `--oracle-reward` / `--oracle-coef` | 1 / 0.2 | Per-seat Oracle difference reward (0.05 late stage) |
+| `--oracle-reward` / `--oracle-coef` | 1 / 0.2 | Per-seat Oracle difference reward |
+| `--oracle-final N` / `--oracle-switch K` | off | Coef steps to N after update K (in-run curriculum) |
 | `--pool-size N` | 16 | League rolling pool size |
 | `--archive-size N` | 16 | League geometric archive size |
 | `--pool-every K` | 20 | League snapshot cadence |
@@ -264,22 +266,28 @@ upd 2001 | wall 2.5s learn 1.77s games 512 mb 2048 ep 2/2 | wins 149/177/186 mar
 | `--pimc-max-snapshots N` | 0 | Rolling PIMC snapshot limit |
 
 `perfectpao_eval` shares `--ckpt/--decks/--seed/--hidden/--lstm-hidden` and adds
-`--opponent pimc|rule`, `--worlds`, `--iters`, `--threads`.
+`--opponent pimc|rule`, `--worlds`, `--iters`, `--threads`. Pass `--guidance W`
+(W > 0) to switch the policy seat from greedy argmax to a learning-guided PIMC
+search of the same strength tier (actor softmax as PUCT root prior, weight W)
+— the learning + search combination.
 
 ## Directory Structure
 
 ```
 docs/RULES.md       Authoritative Paodekuai rule set this engine implements
 src/pdk/            Suit-less engine, 11 move types, must-beat generator,
-                    report-single / first-3 constraints, Oracle solver, features
+                    report-single / first-3 constraints, Oracle solver,
+                    features (incl. pass-inference "shown out" scalars)
 src/pdk/pimc_ai.*   PIMC + Max^N MCTS AI (determinization, UCB tree,
-                    planning rollouts, cross-world aggregation)
+                    planning rollouts, cross-world aggregation, optional
+                    policy-guided root prior)
 src/pdk/rule_agent.h  Greedy RuleAgent + strengthened PlanAgent
-src/torch_nn/       LibTorch Actor / Critic (shared policy), PPO learner, bridges
+src/torch_nn/       LibTorch Actor / Critic (shared policy), PPO learner, bridges,
+                    actor-as-root-prior adapter
 src/algo/           Batched single-policy rollout, GAE, dual evaluation harnesses
 src/                Training entry train.cpp, standalone eval eval_main.cpp
 tools/              plot_eval.py
-tests/              Google Test suite (34 tests)
+tests/              Google Test suite (39 tests)
 ```
 
 ---
@@ -306,10 +314,12 @@ tests/              Google Test suite (34 tests)
 
 1. **对称单模型**：三个座位完全对称，一套 Actor/Critic + 相对座位特征通吃三席；rollout 时所有等待决策的牌局**不分座位合并成一个大 batch** 前向，每局三份在轨样本，同机实测比斗地主流水线快 2~4 倍。
 2. **有牌必管约束**：合法动作由引擎强制生成——能压必压（含炸弹），pass 只在无牌可压时出现；首出含 3、报单顶最大单也是引擎约束，RL 策略与所有内置对手共用同一套精确规则。
-3. **联赛混入规则对手**：65% 纯自对弈 + 20% 历史快照（滚动池+几何归档）+ 15% PlanAgent 席位，每个更新都有固定的非漂移锚点对手。
-4. **按座位 Oracle 奖励**：adv(s) = n(s) − min(n(其他两家))，出牌者获得 (lastAdv − curAdv)×coef；后期系数从 0.2 降到 0.05（纯胜负导向课程）。
-5. **零和终局结算**：/16 归一的收分制替代 ADP 炸弹翻倍。
-6. **双重评测闭环（对齐 DouZero 流程）**：训练中周期性深拷贝模型，每副牌轮换三席、贪心 argmax、并行对弈 PIMC（`eval_vs_pimc.csv`，算力分档）与 PlanAgent（`eval_vs_rule.csv`），滚动快照 + 自动淘汰，`tools/plot_eval.py` 出曲线。
+3. **过牌公共推理特征**：必管规则下 pass 是被迫的、公开的——在 (牌型, 长度, 次序 r) 桌面上过牌，等于当众承认"该型该长压不起 r 以上 + 无炸弹（桌面非炸弹时）"。引擎按 29 个（牌型×长度）推理桶为每个座位增量维护阈值与无炸标记，特征层把两家对手的 60 维推理标量喂给网络——主流牌类 AI 的关键信息增量（v4 起，特征维度 1188 → 1248）。
+4. **联赛混入规则对手**：65% 纯自对弈 + 20% 历史快照（滚动池+几何归档）+ 15% PlanAgent 席位，每个更新都有固定的非漂移锚点对手。
+5. **按座位 Oracle 奖励**：adv(s) = n(s) − min(n(其他两家))，出牌者获得 (lastAdv − curAdv)×coef；支持 `--oracle-switch/--oracle-final` 训练中途降系数（0.2 → 0.05 纯胜负导向课程）。
+6. **零和终局结算**：/16 归一的收分制替代 ADP 炸弹翻倍。
+7. **双重评测闭环（对齐 DouZero 流程）**：训练中周期性深拷贝模型，每副牌轮换三席、贪心 argmax、并行对弈 PIMC（`eval_vs_pimc.csv`，算力分档）与 PlanAgent（`eval_vs_rule.csv`），滚动快照 + 自动淘汰，`tools/plot_eval.py` 出曲线。
+8. **学习引导搜索**：训练好的策略网络可作为 PIMC 根节点先验（PUCT + 按先验序展开，`perfectpao_eval --guidance W`），在低搜索预算下由网络决定"搜哪些着法"——学习与搜索的主流组合，搜索内部其余节点保持纯 UCB1。
 
 ## 训练结果
 
@@ -331,7 +341,7 @@ v1（纯自对弈联赛）对贪心 Agent 3000 局 0.561。内置 AI 天梯：PI
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
-ctest --test-dir build --output-on-failure        # 34 项单测全绿
+ctest --test-dir build --output-on-failure        # 39 项单测全绿
 
 ./build/perfectpao_train --updates 6000 --games 512 --threads 8 --out ckpt \
     --eval-every 200 --eval-decks 150 \

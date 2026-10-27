@@ -36,6 +36,23 @@ constexpr int kMinStraight = 5;   // minimum solos in a straight
 constexpr int kMinPairChain = 2;  // minimum pairs in a pair chain
 constexpr int kMinPlane = 2;      // minimum triples in a triple chain
 
+// ---------------------------------------------------------------------------
+// Pass-inference buckets ("shown out" tracking).
+//
+// Under the must-beat rule a pass is forced and therefore public information:
+// a seat that passes on a (type, len, rank) table provably holds no move of
+// the same type and chain length with a higher rank, and — when the table is
+// not a bomb — no bomb at all (any bomb would have been forced out instead).
+// Two tables share a bucket exactly when "could not beat the first" proves
+// "cannot beat the second": same pattern type and same chain length. Buckets
+// cover every reachable chain length (straight 5..12, pair chain 2..8, bare
+// trio chain 2..5, planes 2..4), so the implication is exact, never saturated.
+constexpr int kInfBuckets = 29;
+
+// Bucket index for a table pattern, or -1 for patterns that carry no
+// inference (pass / invalid).
+int inferenceBucket(int type, int len);
+
 struct MoveInfo {
     int type = MT_WRONG;
     int rank = -1;  // rank index of the main card (lowest rank for chains)
