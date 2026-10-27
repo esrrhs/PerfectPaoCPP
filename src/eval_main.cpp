@@ -33,6 +33,12 @@ const char* argValue(int argc, char** argv, const char* key, const char* def) {
     return def;
 }
 
+bool hasFlag(int argc, char** argv, const char* key) {
+    for (int i = 1; i < argc; ++i)
+        if (key == std::string(argv[i])) return true;
+    return false;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -46,6 +52,9 @@ int main(int argc, char** argv) {
     int iters = std::atoi(argValue(argc, argv, "--iters", "400"));
     int threads = std::atoi(argValue(argc, argv, "--threads", "6"));
     float guidance = float(std::atof(argValue(argc, argv, "--guidance", "0")));
+    bool policyPimc = hasFlag(argc, argv, "--policy-pimc");
+    int policyWorlds = std::atoi(argValue(argc, argv, "--policy-worlds", "0"));
+    int policyIters = std::atoi(argValue(argc, argv, "--policy-iters", "0"));
 
     std::string actPath = ckpt + "/actor.pt";
     if (!std::filesystem::exists(actPath)) {
@@ -86,13 +95,19 @@ int main(int argc, char** argv) {
         pcfg.policyPrior = &provider;
         pcfg.priorWeight = guidance;
     }
+    if (policyPimc) pcfg.policyPlainSearch = true;
+    if (policyWorlds > 0) {
+        pcfg.policyTier.worlds = policyWorlds;
+        pcfg.policyTier.iterations = policyIters;
+    }
     auto res = algo::evaluateAgainstPimc(actor, pcfg);
     if (!res.ok) {
         std::fprintf(stderr, "eval failed: %s\n", res.error.c_str());
         return 1;
     }
+    const char* mode = guidance > 0 ? " +policy-prior"
+                                    : (policyPimc ? " +policy-search" : "");
     std::printf("vs PIMC(%dx%d%s) | decks %d games %d | WP %.4f ADP %+.4f (random-chance WP = 0.333)\n",
-                worlds, iters, guidance > 0 ? " +policy-prior" : "",
-                res.decks, res.games, res.wp, res.adp);
+                worlds, iters, mode, res.decks, res.games, res.wp, res.adp);
     return 0;
 }

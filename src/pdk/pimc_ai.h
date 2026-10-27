@@ -49,6 +49,46 @@ public:
                         std::vector<float>& out) = 0;
 };
 
+// Public-inference constraints ("shown out" bounds) for one seat, derived
+// from the forced passes the seat has made (see kInfBuckets in moves.h).
+// A determinized hand for this seat that violates them is impossible — the
+// true hand can never contain what a pass already ruled out.
+//
+// Precision matters: passing on a triple+two (三带二) table only rules out
+// another triple+two above it (trio PLUS two kickers), not a bare trio; a
+// plane pass rules out a trio chain that also has enough wing cards. The
+// checks below mirror exactly what `beats()` accepts as a counter.
+struct PimcConstraints {
+    bool noBomb = false;
+    int solo = kRanks;       // holds no card of a rank above this
+    int pair = kRanks;       // at most one copy of any rank above this
+    int trio = kRanks;       // at most two copies of any rank above this
+                             // (from BARE trio passes only)
+    int trioTwo = kRanks;    // no trio of a rank above this that still has
+                             // two kickers outside that rank
+    int bombAbove = kRanks;  // no bomb (4 copies) of a rank above this
+    struct Chain {
+        int need;  // copies required per rank (1 straight / 2 pair / 3 trio)
+        int len;   // chain length
+        int th;    // no run of `len` ranks each >= need starting above th
+    };
+    std::vector<Chain> chains;  // bare chains only (straight / pair chain /
+                                // bare trio chain)
+    struct Plane {
+        int len;        // trio count
+        int th;         // no trio chain of this length starting above th
+        bool pairWings; // plane+pair instead of plane+solo
+    };
+    std::vector<Plane> planes;
+};
+
+// Constraints for `seat` as revealed by its passes so far.
+PimcConstraints shownOutConstraints(const Game& g, int seat);
+
+// Whether `hand` cannot be the true hidden hand of a seat with these
+// constraints (used to reject determinized worlds in PimcAi).
+bool handViolates(const CardSet& hand, const PimcConstraints& c);
+
 // Named strength presets (planning-rollout MCTS, see README):
 //   light ~7 ms/decision, standard ~50 ms, heavy ~180 ms (single core).
 inline PimcConfig PimcLight()   { return PimcConfig{8, 100, 1.4, 90, 1}; }

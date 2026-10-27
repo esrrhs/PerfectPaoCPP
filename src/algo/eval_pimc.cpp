@@ -30,13 +30,15 @@ std::pair<bool, double> playOneGame(torch_nn::Actor& actor, std::mutex& actorMu,
     pdk::Game g = proto;
     pdk::PimcAi ai(cfg.pimc);
     ai.reseed(gameSeed);
-    pdk::PimcConfig guidedCfg = cfg.pimc;
+    pdk::PimcConfig policyCfg = cfg.pimc;
+    if (cfg.policyTier.worlds > 0) policyCfg = cfg.policyTier;
     bool guided = cfg.policyPrior != nullptr;
     if (guided) {
-        guidedCfg.rootPrior = cfg.policyPrior;
-        guidedCfg.priorWeight = cfg.priorWeight;
+        policyCfg.rootPrior = cfg.policyPrior;
+        policyCfg.priorWeight = cfg.priorWeight;
     }
-    pdk::PimcAi policyAi(guidedCfg);
+    bool policySearch = guided || cfg.policyPlainSearch;
+    pdk::PimcAi policyAi(policyCfg);
     policyAi.reseed(gameSeed ^ 0x9e3779b9ULL);
     torch::NoGradGuard no_grad;
 
@@ -44,7 +46,7 @@ std::pair<bool, double> playOneGame(torch_nn::Actor& actor, std::mutex& actorMu,
     int guard = 0;
     while (!g.over && guard < 10000) {
         if (g.turn == policySeat) {
-            if (guided) {
+            if (policySearch) {
                 std::vector<pdk::CardSet> legal = g.legal();
                 if (legal.empty()) break;
                 g.step(policyAi.selectMove(g, g.turn));

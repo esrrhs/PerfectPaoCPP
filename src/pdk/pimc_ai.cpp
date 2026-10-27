@@ -298,6 +298,78 @@ CardSet fullDeckSet() {
 
 }  // namespace
 
+PimcConstraints shownOutConstraints(const Game& g, int seat) {
+    PimcConstraints c;
+    c.noBomb = g.shownNoBomb[static_cast<size_t>(seat)];
+    auto th = [&](int b) {
+        return g.shownBeat[static_cast<size_t>(seat)][static_cast<size_t>(b)];
+    };
+    if (th(0) < kRanks) c.solo = th(0);
+    if (th(1) < kRanks) c.pair = th(1);
+    if (th(2) < kRanks) c.trio = th(2);    // bare trio passes only
+    if (th(3) < kRanks) c.trioTwo = th(3); // triple+two needs kickers too
+    if (th(kInfBuckets - 1) < kRanks) c.bombAbove = th(kInfBuckets - 1);
+    for (int b = 4; b <= 11; ++b)   // straight, len 5..12
+        if (th(b) < kRanks) c.chains.push_back({1, 5 + (b - 4), th(b)});
+    for (int b = 12; b <= 18; ++b)  // pair chain, len 2..8
+        if (th(b) < kRanks) c.chains.push_back({2, 2 + (b - 12), th(b)});
+    for (int b = 19; b <= 22; ++b)  // bare trio chain, len 2..5
+        if (th(b) < kRanks) c.chains.push_back({3, 2 + (b - 19), th(b)});
+    for (int b = 23; b <= 25; ++b)  // plane + solo wings, len 2..4
+        if (th(b) < kRanks) c.planes.push_back({2 + (b - 23), th(b), false});
+    for (int b = 26; b <= 27; ++b)  // plane + pair wings, len 2..3
+        if (th(b) < kRanks) c.planes.push_back({2 + (b - 26), th(b), true});
+    return c;
+}
+
+bool handViolates(const CardSet& hand, const PimcConstraints& c) {
+    int total = hand.total();
+    for (int r = 0; r < kRanks; ++r) {
+        if (c.noBomb && hand.c[r] >= 4) return true;
+        if (r > c.bombAbove && hand.c[r] >= 4) return true;
+        if (r > c.solo && hand.c[r] >= 1) return true;
+        if (r > c.pair && hand.c[r] >= 2) return true;
+        if (r > c.trio && hand.c[r] >= 3) return true;
+    }
+    // triple+two above the bound: a trio with two kickers outside its rank
+    if (c.trioTwo < kRanks) {
+        for (int q = c.trioTwo + 1; q < kRanks; ++q)
+            if (hand.c[q] >= 3 && total - hand.c[q] >= 2) return true;
+    }
+    for (const auto& ch : c.chains) {
+        for (int start = ch.th + 1; start + ch.len - 1 < kChainRanks; ++start) {
+            bool ok = true;
+            for (int k = 0; k < ch.len; ++k)
+                if (hand.c[start + k] < ch.need) { ok = false; break; }
+            if (ok) return true;
+        }
+    }
+    // planes: trio chain plus enough wing cards (wings are unconstrained
+    // ranks; the minimal trio usage leaves total - 3*len cards for them)
+    for (const auto& pl : c.planes) {
+        if (pl.pairWings) {
+            if (total < 5 * pl.len) continue;  // too few cards for pair wings
+        } else {
+            if (total < 4 * pl.len) continue;  // too few cards for solo wings
+        }
+        for (int start = pl.th + 1; start + pl.len - 1 < kChainRanks; ++start) {
+            bool ok = true;
+            for (int k = 0; k < pl.len; ++k)
+                if (hand.c[start + k] < 3) { ok = false; break; }
+            if (!ok) continue;
+            if (!pl.pairWings) return true;  // solo wings: spare cards suffice
+            // pair wings: pairs available outside the trio run
+            int pairCap = 0;
+            for (int r = 0; r < kRanks; ++r) {
+                int spare = hand.c[r] - ((r >= start && r < start + pl.len) ? 3 : 0);
+                pairCap += spare / 2;
+            }
+            if (pairCap >= pl.len) return true;
+        }
+    }
+    return false;
+}
+
 std::vector<PimcAi::MoveStat> PimcAi::decide(const Game& g, int seat) {
     std::vector<MoveStat> out;
     std::vector<CardSet> candidates = g.legal();
@@ -365,23 +437,36 @@ std::vector<PimcAi::MoveStat> PimcAi::decide(const Game& g, int seat) {
     }
     const std::vector<float>* rootPrior = priorVec.empty() ? nullptr : &priorVec;
 
+    // Forced-pass constraints for the two hidden hands: worlds that hand a
+    // rival cards their passes already ruled out are impossible and rejected
+    // (bounded retries; a consistent deal always exists — the true hands).
+    PimcConstraints c1 = shownOutConstraints(g, o1);
+    PimcConstraints c2 = shownOutConstraints(g, o2);
+
     for (int w = 0; w < cfg_.worlds; ++w) {
-        // shuffle the pool, deal n1 / n2 to the two opponents
-        for (size_t i = pool.size(); i > 1; --i) {
-            size_t j = static_cast<size_t>(rng_.below(static_cast<int>(i)));
-            std::swap(pool[i - 1], pool[j]);
-        }
         SimState st;
         st.hand[seat] = g.hand[seat];
         st.hand[o1].clear();
         st.hand[o2].clear();
-        for (int i = 0; i < n1; ++i) st.hand[o1].add(pool[static_cast<size_t>(i)]);
-        for (int i = n1; i < n1 + n2; ++i) st.hand[o2].add(pool[static_cast<size_t>(i)]);
         st.table = g.toBeat();
         st.lastPlayer = g.lastPlayer;
         st.turn = seat;
         st.passes = 0;
         if (st.table.empty()) st.lastPlayer = seat;
+        int tries = 0;
+        do {
+            st.hand[o1].clear();
+            st.hand[o2].clear();
+            // shuffle the pool, deal n1 / n2 to the two opponents
+            for (size_t i = pool.size(); i > 1; --i) {
+                size_t j = static_cast<size_t>(rng_.below(static_cast<int>(i)));
+                std::swap(pool[i - 1], pool[j]);
+            }
+            for (int i = 0; i < n1; ++i) st.hand[o1].add(pool[static_cast<size_t>(i)]);
+            for (int i = n1; i < n1 + n2; ++i) st.hand[o2].add(pool[static_cast<size_t>(i)]);
+        } while (++tries < 24 &&
+                 (handViolates(st.hand[static_cast<size_t>(o1)], c1) ||
+                  handViolates(st.hand[static_cast<size_t>(o2)], c2)));
 
         Arena arena;
         int root = arena.newNode(st);

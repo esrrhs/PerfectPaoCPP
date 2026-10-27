@@ -332,3 +332,61 @@ TEST(PimcTest, GuidedPimcBeatsRandom) {
     std::printf("  guided PIMC(3x30) vs two random agents WP %.3f\n", wp);
     CHECK(wp > 0.55);
 }
+
+// Determinization constraints: every forced pass tightens the passer's
+// shown-out bounds, the true hand must always satisfy them, and synthetic
+// hands that break a bound must be rejected.
+TEST(PimcTest, ShownOutConstraints) {
+    Rng rng(31);
+    int checks = 0, passes = 0;
+    for (int gi = 0; gi < 120; ++gi) {
+        Game g;
+        g.deal(rng);
+        int guard = 0;
+        while (!g.over && guard < 500) {
+            ++guard;
+            std::vector<CardSet> legal = g.legal();
+            CardSet tb = g.toBeat();
+            CardSet m = legal[rng.below(int(legal.size()))];
+            int mover = g.turn;
+            if (!m.empty()) {
+                g.step(m);
+                continue;
+            }
+            ++passes;
+            g.step(m);
+            PimcConstraints c = shownOutConstraints(g, mover);
+            CHECK(!handViolates(g.hand[static_cast<size_t>(mover)], c));
+            ++checks;
+            if (c.solo < kRanks - 1) {  // synthetic: a card above the bound
+                CardSet bad;
+                bad.add(c.solo + 1, 1);
+                CHECK(handViolates(bad, c));
+            }
+            if (c.pair < kRanks - 1) {
+                CardSet bad;
+                bad.add(c.pair + 1, 2);
+                CHECK(handViolates(bad, c));
+            }
+            if (c.trio < kRanks - 1) {
+                CardSet bad;
+                bad.add(c.trio + 1, 3);
+                CHECK(handViolates(bad, c));
+            }
+            if (c.noBomb) {
+                CardSet bad;
+                bad.add(0, 4);  // any bomb breaks a global no-bomb bound
+                CHECK(handViolates(bad, c));
+            }
+            // a hand that only holds low cards can never violate
+            CardSet low;
+            low.add(0, 2);
+            low.add(1, 2);
+            low.add(2, 1);
+            if (c.solo > 2 && c.pair > 2 && c.trio > 2)
+                CHECK(!handViolates(low, c));
+        }
+    }
+    std::printf("  constraint checks over %d forced passes: %d\n", passes, checks);
+    CHECK(passes > 60);
+}

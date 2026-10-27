@@ -52,6 +52,9 @@ endif()
 add_executable(perfectpao_eval src/eval_main.cpp)
 target_link_libraries(perfectpao_eval PRIVATE perfectpao)
 
+add_executable(perfectpao_ladder src/ladder_main.cpp)
+target_link_libraries(perfectpao_ladder PRIVATE perfectpao)
+
 enable_testing()
 include(FetchContent)
 FetchContent_Declare(

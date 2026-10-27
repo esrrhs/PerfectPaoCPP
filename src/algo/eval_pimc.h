@@ -28,6 +28,12 @@ struct PimcEvalConfig {
     // `priorWeight`); the two opponent seats stay plain PIMC.
     pdk::RootPriorProvider* policyPrior = nullptr;
     float priorWeight = 2.0f;
+    // Policy seat plays a plain PIMC search of the same tier (no prior) —
+    // the equal-budget control for the guided mode above.
+    bool policyPlainSearch = false;
+    // Optional separate strength tier for the policy seat (worlds > 0);
+    // opponents always play `pimc`.
+    pdk::PimcConfig policyTier{0, 0, 1.4, 90, 1};
     std::string csvPath = "";    // if not empty, append to CSV
     std::string saveDir = "";    // if not empty, save model + meta to disk
     int maxSnapshots = 0;        // 0 = keep all, >0 = keep most recent N
