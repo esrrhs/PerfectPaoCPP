@@ -186,7 +186,19 @@ and both end-to-end evaluation harnesses with snapshot pruning.
 ## Training Guide
 
 ```bash
-# Standard CPU self-play training with both evaluation loops
+# v4 generation: pass-inference features + cosine lr decay + in-run oracle
+# curriculum + wider net (current headline run; ~4.3 s/update on 10 cores)
+./build/perfectpao_train --updates 12000 --games 512 --threads 9 \
+    --hidden 512 --lstm-hidden 256 --out ckpt_v4 --seed 4 \
+    --lr 3e-4 --lr-final 3e-5 \
+    --oracle-coef 0.2 --oracle-switch 2000 --oracle-final 0.05 \
+    --eval-every 250 --eval-decks 150 \
+    --pimc-every 500 --pimc-decks 50 --pimc-threads 4 \
+    --snapshot-every 250 --eval-max-snapshots 20 --pimc-max-snapshots 20
+# Resume: same command + --resume (schedules are deterministic in the update index)
+./build/perfectpao_train ... --resume ckpt_v4
+
+# v3-era baseline command
 ./build/perfectpao_train --updates 6000 --games 512 --threads 8 --out ckpt \
     --eval-every 200 --eval-decks 150 \
     --pimc-every 250 --pimc-decks 50 --pimc-worlds 16 --pimc-iters 400
@@ -202,6 +214,12 @@ and both end-to-end evaluation harnesses with snapshot pruning.
 ./build/perfectpao_eval --ckpt ckpt --decks 100 --opponent pimc --worlds 16 --iters 400 --threads 8
 # ...or against the planning rule agent
 ./build/perfectpao_eval --ckpt ckpt --decks 300 --opponent rule
+# Learning-guided search: policy seat = PIMC(light) with the actor as root prior,
+# vs two PIMC(standard) seats; --policy-pimc drops the prior (equal-budget control)
+./build/perfectpao_eval --ckpt ckpt_v4 --decks 40 --hidden 512 --lstm-hidden 256 \
+    --worlds 16 --iters 400 --guidance 1.0 --policy-worlds 8 --policy-iters 100
+# Recalibrate the internal anchor after any search change
+./build/perfectpao_ladder --worlds 16 --iters 400 --decks 100 --threads 6
 
 # Render win-rate curves / A-B comparison
 python tools/plot_eval.py --csv ckpt/eval_vs_rule.csv ckpt/eval_vs_pimc.csv \
@@ -351,12 +369,19 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ctest --test-dir build --output-on-failure        # 40 项单测全绿
 
-./build/perfectpao_train --updates 6000 --games 512 --threads 8 --out ckpt \
-    --eval-every 200 --eval-decks 150 \
-    --pimc-every 250 --pimc-decks 50 --pimc-worlds 16 --pimc-iters 400
-./build/perfectpao_eval --ckpt ckpt --decks 200 --opponent pimc --worlds 16 --iters 400 --threads 8
-python tools/plot_eval.py --csv ckpt/eval_vs_rule.csv ckpt/eval_vs_pimc.csv \
-    --labels "vs PlanAgent" "vs PIMC" --out ckpt/eval_curves.png
+# v4 主力训练（过牌推理特征 + lr 余弦退火 + oracle 课程 + 512 宽网络）
+./build/perfectpao_train --updates 12000 --games 512 --threads 9 \
+    --hidden 512 --lstm-hidden 256 --out ckpt_v4 --seed 4 \
+    --lr 3e-4 --lr-final 3e-5 \
+    --oracle-coef 0.2 --oracle-switch 2000 --oracle-final 0.05 \
+    --eval-every 250 --eval-decks 150 \
+    --pimc-every 500 --pimc-decks 50 --pimc-threads 4 \
+    --snapshot-every 250 --eval-max-snapshots 20 --pimc-max-snapshots 20
+./build/perfectpao_eval --ckpt ckpt_v4 --decks 200 --opponent pimc \
+    --worlds 16 --iters 400 --threads 8 --hidden 512 --lstm-hidden 256
+./build/perfectpao_ladder --worlds 16 --iters 400 --decks 100 --threads 6
+python tools/plot_eval.py --csv ckpt_v4/eval_vs_rule.csv ckpt_v4/eval_vs_pimc.csv \
+    --labels "vs PlanAgent" "vs PIMC" --out ckpt_v4/eval_curves.png
 ```
 
 训练日志与全部命令行参数见英文版；断点续训保持原参数追加 `--resume <DIR>` 即可（发牌序列按 `seed + update × 7919` 确定性延续，`--oracle-coef` 等课程参数允许中途调整——v3 即由 v2 续训 4000 轮而来）。
