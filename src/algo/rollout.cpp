@@ -9,6 +9,7 @@
 #include <thread>
 
 #include "pdk/oracle.h"
+#include "pdk/pimc_ai.h"
 #include "pdk/rule_agent.h"
 #include "torch_nn/models.h"
 
@@ -74,7 +75,8 @@ struct ThreadResult {
 enum PlayerType : uint8_t {
     PLAYER_LATEST = 0,
     PLAYER_HISTORICAL = 1,
-    PLAYER_RULE = 2  // strengthened rule agent (no transitions stored)
+    PLAYER_RULE = 2,  // strengthened rule agent (no transitions stored)
+    PLAYER_PIMC = 3   // PIMC search opponent (no transitions stored)
 };
 
 struct HistModelRef {
@@ -133,11 +135,13 @@ void runWorker(const ModelSet& models, const RolloutConfig& cfg, int nGames,
             gameSeats[gi][s].histRef = HistModelRef{};
         }
         float r = dealRng.unit();
-        if (r >= cfg.historicalProb + cfg.ruleOpponentProb) continue;  // pure self-play
+        const float ruleEnd = cfg.historicalProb + cfg.ruleOpponentProb;
+        const float pimcEnd = ruleEnd + cfg.pimcOpponentProb;
+        if (r >= pimcEnd) continue;  // pure self-play
 
         // League game: exactly ONE seat plays a non-learning opponent (a
-        // historical snapshot or the strengthened rule agent); the two
-        // latest seats still learn from their own trajectories.
+        // historical snapshot, the strengthened rule agent or a PIMC search
+        // AI); the two latest seats still learn from their own trajectories.
         int oppSeat = dealRng.below(3);
         if (hasHistPool && r < cfg.historicalProb) {
             bool pickArchive = false;
@@ -154,10 +158,25 @@ void runWorker(const ModelSet& models, const RolloutConfig& cfg, int nGames,
             }
             gameSeats[gi][oppSeat].type = PLAYER_HISTORICAL;
             gameSeats[gi][oppSeat].histRef = ref;
-        } else {
+        } else if (r < ruleEnd || cfg.pimcOpponentProb <= 0.0f) {
             gameSeats[gi][oppSeat].type = PLAYER_RULE;
             gameSeats[gi][oppSeat].histRef = HistModelRef{};
+        } else {
+            gameSeats[gi][oppSeat].type = PLAYER_PIMC;
+            gameSeats[gi][oppSeat].histRef = HistModelRef{};
+            ++res.stats.pimcGames;
         }
+    }
+
+    // One search opponent per worker; its RNG stream evolves across games so
+    // determinization sampling stays diverse without extra per-game work.
+    std::unique_ptr<PimcAi> pimcOpp;
+    if (cfg.pimcOpponentProb > 0.0f) {
+        PimcConfig pc;
+        pc.worlds = std::max(1, cfg.pimcWorlds);
+        pc.iterations = std::max(1, cfg.pimcIters);
+        pc.seed = seed ^ 0x7f4a7c159e3779b9ULL;
+        pimcOpp = std::make_unique<PimcAi>(pc);
     }
 
     std::vector<int> latestGis;
@@ -451,6 +470,27 @@ void runWorker(const ModelSet& models, const RolloutConfig& cfg, int nGames,
                 start = end;
             }
         }
+
+        // 3. PIMC search seats (no transitions stored). Blocking per decision;
+        // the search budget is deliberately small so the cost stays a fraction
+        // of the batched policy pass it runs alongside.
+        if (pimcOpp) {
+            for (int gi = 0; gi < nGames; ++gi) {
+                if (!active[gi]) continue;
+                Game& g = games[gi];
+                if (gameSeats[gi][g.turn].type != PLAYER_PIMC) continue;
+                CardSet m = pimcOpp->selectMove(g, g.turn);
+                g.step(m);
+                res.stats.moves += 1;
+                if (detectMove(m).type == MT_BOMB) res.stats.bombs += 1;
+                if (cfg.oracleReward) {
+                    lastAdv[gi] = oracleAdvantage(g);
+                }
+                if (g.over) {
+                    handleGameOver(gi, g);
+                }
+            }
+        }
     }
 
     for (int s = 0; s < 3; ++s)
@@ -556,6 +596,7 @@ void collectRollout(const ModelSet& models, const RolloutConfig& cfg,
         stats.winnerMargin += r.stats.winnerMargin;
         stats.pureSelfPlayGames += r.stats.pureSelfPlayGames;
         stats.pureSelfPlayMargin += r.stats.pureSelfPlayMargin;
+        stats.pimcGames += r.stats.pimcGames;
         stats.bombs += r.stats.bombs;
         stats.moves += r.stats.moves;
         for (int s = 0; s < 3; ++s) {

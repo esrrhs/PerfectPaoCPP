@@ -42,6 +42,7 @@ struct RolloutStats {
     double winnerMargin = 0.0;         // sum of normalized winner payoffs
     int pureSelfPlayGames = 0;
     double pureSelfPlayMargin = 0.0;
+    int pimcGames = 0;                 // games with one PIMC search seat
     long long bombs = 0;
     long long moves = 0;
     std::array<long long, 3> transitions{};
@@ -77,6 +78,10 @@ struct RolloutConfig {
     const HistoricalPool* historicalPool = nullptr;
     float ruleOpponentProb = 0.0f;  // probability of a game facing the
                                     // strengthened rule agent on one seat
+    float pimcOpponentProb = 0.0f;  // probability of a game facing a PIMC
+                                    // search AI on one seat
+    int pimcWorlds = 8;             // PIMC opponent determinized worlds
+    int pimcIters = 100;            // PIMC opponent MCTS iterations per world
     // Oracle step-wise dense difference reward: per-seat advantage is
     // n(seat) - min(n(others)); acting seat earns (lastAdv - curAdv) * coef.
     bool oracleReward = true;

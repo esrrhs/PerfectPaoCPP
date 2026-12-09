@@ -133,29 +133,36 @@ Internal ladder (one seat vs two of the other, current build): PIMC standard bea
 
 ## Results
 
-The headline run: 6000 PPO updates (~3M games, ~2.5 h on an 8-core laptop)
-with the rule-agent league and the late-stage curriculum (oracle 0.2 → 0.05).
-Trained weights are training artifacts and are intentionally NOT committed —
-they live in the `--out` directory (`actor.pt` / `critic.pt`, resumable with
-`--resume`). The table also lists the mid-run numbers at update 2000:
+The headline run: **24,000 PPO updates** (~6M games) on a 2014 Intel i5 Mac
+(4 logical cores, half-resource budget: 2 rollout threads + single-core learn,
+`nice 10`), league = historical snapshots + rule agent + PIMC search seats.
+Since u20000 the lr is a **fixed constant** (step size governed by the learner's
+KL early stopping, same as PerfectDouCPP); the earlier cosine-decay and oracle
+curriculum switches were removed from the code.
 
-| Opponent (policy seat vs two opponents) | @2000 (v2 run) | @6000 (trained_v3) | games (v3) | chance |
-| :--- | :--- | :--- | :--- | :--- |
-| PlanAgent (Oracle-planning rules) | 0.427 ±0.016 | **0.468** ±0.016 | 900 | 0.333 |
-| PIMC light (8 worlds × 100 iters) | 0.363 ±0.028 | **0.383** ±0.028 | 300 | 0.333 |
-| PIMC standard (16 × 400) | 0.310 ±0.027 | **0.345** ±0.019 | 600 | 0.333 |
-| PIMC heavy (48 × 800) | 0.328 ±0.035 | **0.340** ±0.027 | 300 | 0.333 |
+Published weights: [`checkpoints/u24000/`](checkpoints/u24000/) (actor/critic/
+optimizer + meta + full eval CSVs + curve). Resume with `--resume checkpoints/u24000`.
+The league snapshot pool (`hist_pool/`) is a training artifact and is not published.
 
-The policy clearly beats the light search tier, edges past the standard/heavy
-tiers (training-time evals averaged ≈0.35 in the second half of the run), and
-dominates the planning rule agent. (v1, a pure self-play league, scored 0.561
-vs the cheap greedy RuleAgent and 0.320 vs PIMC light.) Hardware notes: on Apple Silicon the
-MPS backend works but gives no speedup at this model scale — CPU is
-recommended.
+Denoised evals (300 games vs PlanAgent, 90 games vs PIMC 8x100 per point):
+
+| Segment | vs PlanAgent WP / ADP | vs PIMC(8x100) WP / ADP | chance |
+| :--- | :--- | :--- | :--- |
+| u16000–20000 (decayed lr) | 0.451 / +0.225 | 0.338 / +0.049 | 0.333 |
+| u20250–23750 (fixed lr 1.1e-4) | 0.446 / +0.219 | 0.337 / +0.064 | 0.333 |
+| u24000 (final point) | 0.447 / +0.227 | 0.300 / +0.026 | 0.333 |
+
+The policy dominates the planning rule agent and sits **at parity with PIMC
+light** (3-player chance = 1/3). Opponent-mix (PIMC 15%/35%), throughput
+(epochs 1) and lr-freeze fixes all failed to move the segment means: with this
+feature set and network size the gradient signal saturates (KL ~1e-4 even at
+lr 1.1e-4). The remaining lever is compute scale / capacity — see the GPU
+guide below; the sibling PerfectDouCPP reaches parity-plus vs DouZero only
+after 400k–500k GPU updates.
 
 ```
-$ ./build/perfectpao_eval --ckpt ckpt --decks 200 --opponent pimc --worlds 16 --iters 400 --threads 8
-vs PIMC(16x400) | decks 200 games 600 | WP 0.3450 ADP +0.0731 (random-chance WP = 0.333)
+$ ./build/perfectpao_eval --ckpt checkpoints/u24000 --decks 200 --opponent pimc --worlds 16 --iters 400 --threads 8
+vs PIMC(16x400) | decks 200 games 600 | WP ... ADP ... (random-chance WP = 0.333)
 ```
 
 ## Build & Test
@@ -185,38 +192,32 @@ and both end-to-end evaluation harnesses with snapshot pruning.
 
 ## Training Guide
 
+lr / entropy / oracle coef are **fixed constants** (defaults 3e-4 / 0.03 / 0.2,
+same as PerfectDouCPP); the PPO learner's KL early stopping (1.5× `--target-kl`)
+is the only step-size governor. The old `--lr-final`, `--oracle-final` and
+`--oracle-switch` flags no longer exist.
+
 ```bash
-# v4 generation: pass-inference features + cosine lr decay + in-run oracle
-# curriculum + wider net (current headline run; ~4.3 s/update on 10 cores)
-./build/perfectpao_train --updates 12000 --games 512 --threads 9 \
-    --hidden 512 --lstm-hidden 256 --out ckpt_v4 --seed 4 \
-    --lr 3e-4 --lr-final 3e-5 \
-    --oracle-coef 0.2 --oracle-switch 2000 --oracle-final 0.05 \
-    --eval-every 250 --eval-decks 150 \
-    --pimc-every 500 --pimc-decks 50 --pimc-threads 4 \
-    --snapshot-every 250 --eval-max-snapshots 20 --pimc-max-snapshots 20
-# Resume: same command + --resume (schedules are deterministic in the update index)
-./build/perfectpao_train ... --resume ckpt_v4
-
-# v3-era baseline command
-./build/perfectpao_train --updates 6000 --games 512 --threads 8 --out ckpt \
-    --eval-every 200 --eval-decks 150 \
-    --pimc-every 250 --pimc-decks 50 --pimc-worlds 16 --pimc-iters 400
-
-# GPU backends where available (MPS gives no speedup at this model scale)
-./build/perfectpao_train --backend cuda --updates 50000 --games 768 --threads 16 --out ckpt
-./build/perfectpao_train --backend mps  --updates 50000 --games 512 --threads 8  --out ckpt
+# Local CPU recipe (half-resource Mac budget; see scripts/run_cpu_mac.sh)
+./build/perfectpao_train --updates 24000 --games 256 --threads 2 --epochs 1 \
+    --lr 1.1e-4 --out ckpt_demo --resume ckpt_demo \
+    --pimc-opp-prob 0.35 --pimc-opp-worlds 4 --pimc-opp-iters 60 \
+    --eval-every 50 --eval-decks 100 \
+    --pimc-every 250 --pimc-decks 30 --pimc-threads 1 --snapshot-every 100
+# League seats: --historical-prob (snapshots), --rule-opponent-prob (PlanAgent),
+# --pimc-opp-prob/--pimc-opp-worlds/--pimc-opp-iters (PIMC search opponent).
+# Resume: same command + --resume (deck sequence is deterministic in the update index)
 
 # Quick sanity run
 ./build/perfectpao_train --updates 300 --games 128 --threads 8 --out ckpt_debug
 
 # Evaluate a checkpoint against the PIMC AI (DouZero-style anchor)
-./build/perfectpao_eval --ckpt ckpt --decks 100 --opponent pimc --worlds 16 --iters 400 --threads 8
+./build/perfectpao_eval --ckpt checkpoints/u24000 --decks 100 --opponent pimc --worlds 16 --iters 400 --threads 8
 # ...or against the planning rule agent
-./build/perfectpao_eval --ckpt ckpt --decks 300 --opponent rule
+./build/perfectpao_eval --ckpt checkpoints/u24000 --decks 300 --opponent rule
 # Learning-guided search: policy seat = PIMC(light) with the actor as root prior,
 # vs two PIMC(standard) seats; --policy-pimc drops the prior (equal-budget control)
-./build/perfectpao_eval --ckpt ckpt_v4 --decks 40 --hidden 512 --lstm-hidden 256 \
+./build/perfectpao_eval --ckpt checkpoints/u24000 --decks 40 \
     --worlds 16 --iters 400 --guidance 1.0 --policy-worlds 8 --policy-iters 100
 # Recalibrate the internal anchor after any search change
 ./build/perfectpao_ladder --worlds 16 --iters 400 --decks 100 --threads 6
@@ -225,6 +226,34 @@ and both end-to-end evaluation harnesses with snapshot pruning.
 python tools/plot_eval.py --csv ckpt/eval_vs_rule.csv ckpt/eval_vs_pimc.csv \
     --labels "vs PlanAgent" "vs PIMC" --out ckpt/eval_curves.png
 ```
+
+### Training on a GPU machine (recommended next step)
+
+The CPU box saturates at ~24k updates; the sibling project's parity-plus vs
+DouZero came from 400k–500k updates with GPU learning. The code is already
+cross-platform (`--backend cuda`), so moving is a build + script change only:
+
+1. Install a **CUDA LibTorch** (or `pip install torch` with CUDA) and point
+   `CMAKE_PREFIX_PATH` at `torch.utils.cmake_prefix_path`; rebuild:
+   `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j`
+2. Launch with the sibling-style scripts (plotter + training + auto-resume):
+   - Windows: edit the three paths in `scripts/run_cuda.bat`, then run it
+     (or `scripts/resume_cuda.bat` to continue `ckpt_long`)
+   - Linux: `bash scripts/run_cuda_linux.sh` / `scripts/resume_cuda_linux.sh`
+   - Stop: `scripts/stop_all.bat` / `scripts/stop_all_linux.sh`
+3. Recipe in those scripts mirrors PerfectDouCPP's benchmarked bat:
+   `--backend cuda --threads 16 --games 768 --mb 2048`, eval every 200 updates
+   on 300 decks, PIMC eval every 500 on 30 decks, snapshot pruning enabled.
+4. To start from the published Mac weights instead of scratch:
+   `--resume checkpoints/u24000` (architecture must match: hidden 256 / lstm 128).
+
+| Script | Purpose |
+| :--- | :--- |
+| `scripts/run_cuda.bat` / `run_cuda_linux.sh` | GPU training + curve plotter |
+| `scripts/resume_cuda.bat` / `resume_cuda_linux.sh` | same, with `--resume ckpt_long` |
+| `scripts/run_cpu_mac.sh` | portable half-resource CPU run (nohup) |
+| `scripts/stop_all.bat` / `stop_all_linux.sh` / `stop_mac.sh` | stop training + plotter |
+| `train_daemon.sh` / `plot_daemon.sh` (repo root) | launchd-managed Mac daemons used by the headline run |
 
 ### Log metrics & interpretation
 
@@ -241,9 +270,9 @@ upd 2001 | wall 2.5s learn 1.77s games 512 mb 2048 ep 2/2 | wins 149/177/186 mar
 
 ### Practical training tips
 
-1. **Oracle reward curriculum**: `--oracle-coef 0.2` early for fast card-sense learning; lower to `0.05` (or `--no-oracle-reward`) late so the terminal zero-sum score dominates — this is exactly the v2→v3 jump (PIMC standard 0.310 → 0.345).
-2. **The PIMC anchor is expensive**: keep `--pimc-every` sparse (250+) and use PlanAgent evals for dense tracking.
-3. **Resume golden rule**: rerun the original command with `--resume <DIR>` appended; deck streams stay deterministic (`seed + update × 7919`), and mid-run curriculum changes (`--oracle-coef`) are allowed.
+1. **Fixed lr, KL-governed steps**: keep `--lr` constant (3e-4 default, 1.1e-4 for warm restarts) and let the 1.5×`--target-kl` early stop bound each update — annealing lr to ~0 freezes the policy (measured: KL ~1e-4, no eval movement).
+2. **The PIMC anchor is expensive**: keep `--pimc-every` sparse (250+) and use PlanAgent evals for dense tracking; denoise with ≥90 PIMC games / ≥300 rule games per point.
+3. **Resume golden rule**: rerun the original command with `--resume <DIR>` appended; deck streams stay deterministic (`seed + update × 7919`).
 
 ## Command Line Arguments Reference
 
@@ -259,19 +288,19 @@ upd 2001 | wall 2.5s learn 1.77s games 512 mb 2048 ep 2/2 | wins 149/177/186 mar
 | `--lstm-hidden H` | 128 | LSTM hidden size |
 | `--epochs N` | 2 | PPO epochs per batch |
 | `--mb N` | 2048 | PPO minibatch size |
-| `--lr N` | 3e-4 | Adam learning rate |
-| `--lr-final N` | lr×0.1 | Cosine-decay lr floor (lr anneals `--lr` → `--lr-final` over the run) |
-| `--ent N` | 0.03 | Policy entropy coefficient |
+| `--lr N` | 3e-4 | Adam learning rate (fixed; KL early stop governs step size) |
+| `--ent N` | 0.03 | Policy entropy coefficient (fixed) |
 | `--clip N` | 0.2 | PPO ratio clip ε |
 | `--target-kl N` | 0.03 | KL early-stop threshold |
 | `--gamma / --lambda` | 1.0 / 0.95 | GAE parameters |
-| `--oracle-reward` / `--oracle-coef` | 1 / 0.2 | Per-seat Oracle difference reward |
-| `--oracle-final N` / `--oracle-switch K` | off | Coef steps to N after update K (in-run curriculum) |
+| `--oracle-reward` / `--oracle-coef` | 1 / 0.2 | Per-seat Oracle difference reward (fixed coef) |
 | `--pool-size N` | 16 | League rolling pool size |
 | `--archive-size N` | 16 | League geometric archive size |
 | `--pool-every K` | 20 | League snapshot cadence |
 | `--historical-prob` | 0.2 | Probability a game faces a snapshot |
 | `--rule-opponent-prob` | 0.15 | Probability a game faces a PlanAgent seat |
+| `--pimc-opp-prob` | 0 | Probability a game faces a PIMC search seat |
+| `--pimc-opp-worlds W / --pimc-opp-iters I` | 8 / 100 | Strength of the PIMC league seat |
 | `--snapshot-every K` | 50 | Checkpoint cadence |
 | `--resume DIR` | — | Resume from a checkpoint directory |
 | `--eval-every N` | 200 | PlanAgent evaluation cadence (0 = off) |

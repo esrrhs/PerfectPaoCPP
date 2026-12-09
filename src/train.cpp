@@ -11,7 +11,6 @@
 //   perfectpao_train --updates 200 --games 256 --threads 8 --out ckpt
 #include <algorithm>
 #include <chrono>
-#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -46,8 +45,6 @@
 
 namespace {
 
-constexpr float kPi = 3.14159265358979323846f;
-
 struct Args {
     int updates = 100000;
     int startUpdate = 1;
@@ -59,7 +56,6 @@ struct Args {
     int minibatch = 2048;
     int snapshotEvery = 50;
     float lr = 3e-4f;
-    float lrFinal = 0.0f;   // cosine-decay floor; 0 = lr * 0.1
     float clip = 0.2f;
     float ent = 0.03f;
     float gamma = 1.0f;
@@ -67,13 +63,14 @@ struct Args {
     float targetKL = 0.03f;
     bool oracleReward = true;      // per-seat oracle step difference reward
     float oracleCoef = 0.2f;
-    float oracleFinal = -1.0f;     // coef after --oracle-switch; <0 = disabled
-    int oracleSwitch = 0;          // update after which coef = oracleFinal
     int poolSize = 16;
     int archiveSize = 16;
     int poolEvery = 20;
     float histProb = 0.2f;
     float ruleOppProb = 0.15f;  // league games vs the strengthened rule agent
+    float pimcOppProb = 0.0f;   // league games vs a PIMC search AI on one seat
+    int pimcOppWorlds = 8;
+    int pimcOppIters = 100;
     uint64_t seed = 1;
     std::string out = "ckpt_long";
     std::string resume;
@@ -118,7 +115,6 @@ void parseArgs(int argc, char** argv, Args& a) {
     a.minibatch = std::atoi(argValue(argc, argv, "--mb", std::to_string(a.minibatch).c_str()));
     a.snapshotEvery = std::atoi(argValue(argc, argv, "--snapshot-every", std::to_string(a.snapshotEvery).c_str()));
     a.lr = float(std::atof(argValue(argc, argv, "--lr", "3e-4")));
-    a.lrFinal = float(std::atof(argValue(argc, argv, "--lr-final", "0")));
     a.clip = float(std::atof(argValue(argc, argv, "--clip", "0.2")));
     a.ent = float(std::atof(argValue(argc, argv, "--ent", "0.03")));
     a.gamma = float(std::atof(argValue(argc, argv, "--gamma", "1.0")));
@@ -127,13 +123,14 @@ void parseArgs(int argc, char** argv, Args& a) {
     if (hasFlag(argc, argv, "--oracle-reward")) a.oracleReward = true;
     if (hasFlag(argc, argv, "--no-oracle-reward")) a.oracleReward = false;
     a.oracleCoef = float(std::atof(argValue(argc, argv, "--oracle-coef", "0.2")));
-    a.oracleFinal = float(std::atof(argValue(argc, argv, "--oracle-final", "-1")));
-    a.oracleSwitch = std::atoi(argValue(argc, argv, "--oracle-switch", "0"));
     a.poolSize = std::atoi(argValue(argc, argv, "--pool-size", "16"));
     a.archiveSize = std::atoi(argValue(argc, argv, "--archive-size", "16"));
     a.poolEvery = std::atoi(argValue(argc, argv, "--pool-every", "20"));
     a.histProb = float(std::atof(argValue(argc, argv, "--historical-prob", "0.2")));
     a.ruleOppProb = float(std::atof(argValue(argc, argv, "--rule-opponent-prob", "0.15")));
+    a.pimcOppProb = float(std::atof(argValue(argc, argv, "--pimc-opp-prob", "0")));
+    a.pimcOppWorlds = std::atoi(argValue(argc, argv, "--pimc-opp-worlds", "8"));
+    a.pimcOppIters = std::atoi(argValue(argc, argv, "--pimc-opp-iters", "100"));
     a.seed = std::atoll(argValue(argc, argv, "--seed", "1"));
     a.out = argValue(argc, argv, "--out", a.out.c_str());
     a.backend = argValue(argc, argv, "--backend", a.backend.c_str());
@@ -178,7 +175,7 @@ int main(int argc, char** argv) {
         torchDevice = torch::kCUDA;
         deviceName = "GPU (CUDA)";
     } else if (args.backend == "mps") {
-#if defined(__APPLE__) && (TORCH_VERSION_MAJOR > 1 || (TORCH_VERSION_MAJOR == 1 && TORCH_VERSION_MINOR >= 12))
+#if defined(__APPLE__) && defined(__aarch64__) && (TORCH_VERSION_MAJOR > 1 || (TORCH_VERSION_MAJOR == 1 && TORCH_VERSION_MINOR >= 12))
         if (!torch::mps::is_available()) {
             std::fprintf(stderr,
                          "Backend 'mps' requested but MPS is not available (requires macOS 12.3+ on "
@@ -226,20 +223,21 @@ int main(int argc, char** argv) {
               << " epochs=" << args.epochs
               << " hidden=" << args.hidden
               << " lstm=" << args.lstmHidden
-              << " lr=" << args.lr
-              << (args.lrFinal > 0 ? " -> " + std::to_string(args.lrFinal) : "")
+              << " lr=" << args.lr << " (fixed)"
               << " clip=" << args.clip
-              << " ent=" << args.ent
+              << " ent=" << args.ent << " (fixed)"
               << " gae(gamma=" << args.gamma << ",lambda=" << args.lambda << ")"
-              << " oracle=" << (args.oracleReward ? ("yes(coef=" + std::to_string(args.oracleCoef) +
-                  (args.oracleSwitch > 0 ? " -> " + std::to_string(args.oracleFinal) + "@" +
-                      std::to_string(args.oracleSwitch) : "") + ")")
+              << " oracle=" << (args.oracleReward ? ("yes(coef=" + std::to_string(args.oracleCoef) + ")")
                                       : "no")
               << " targetKL=" << args.targetKL
               << " league(recent=" << args.poolSize << ",archive=" << args.archiveSize
               << ",every=" << args.poolEvery
               << ",hist=" << args.histProb
-              << ",rule=" << args.ruleOppProb << ")"
+              << ",rule=" << args.ruleOppProb
+              << (args.pimcOppProb > 0 ? ",pimc=" + std::to_string(args.pimcOppProb) +
+                  "(" + std::to_string(args.pimcOppWorlds) + "x" +
+                  std::to_string(args.pimcOppIters) + ")" : std::string())
+              << ")"
               << " seed=" << args.seed << std::endl;
 
     if (args.evalEvery > 0) {
@@ -471,19 +469,8 @@ int main(int argc, char** argv) {
     for (int upd = args.startUpdate; upd <= args.updates; ++upd) {
         auto wall0 = std::chrono::steady_clock::now();
 
-        // Per-update schedules: cosine lr decay to lrFinal, oracle coef
-        // stepping down to oracleFinal after oracleSwitch. Both are pure
-        // functions of the update index, so resumes stay deterministic.
-        float effLrFinal = args.lrFinal > 0 ? args.lrFinal : args.lr * 0.1f;
-        float frac = std::min(1.0, double(upd) / double(std::max(1, args.updates)));
-        float curLr = effLrFinal + 0.5f * (args.lr - effLrFinal) *
-                                    float(1.0 + std::cos(kPi * frac));
-        float curOracle = (args.oracleSwitch > 0 && args.oracleFinal >= 0 &&
-                           upd > args.oracleSwitch)
-                              ? args.oracleFinal
-                              : args.oracleCoef;
-
-        // 1. Synchronous CPU self-play rollout with the shared policy
+        // lr / ent / oracle coef are fixed constants, same as PerfectDouCPP;
+        // step size is controlled by the learner's KL early stopping instead.
         algo::ModelSet models{&cpuActor, &cpuCritic};
         algo::RolloutConfig rc;
         rc.gamesPerUpdate = args.games;
@@ -491,9 +478,12 @@ int main(int argc, char** argv) {
         rc.seed = args.seed + uint64_t(upd) * 7919ULL;
         rc.historicalProb = args.histProb;
         rc.ruleOpponentProb = args.ruleOppProb;
+        rc.pimcOpponentProb = args.pimcOppProb;
+        rc.pimcWorlds = args.pimcOppWorlds;
+        rc.pimcIters = args.pimcOppIters;
         rc.historicalPool = histPool.get();
         rc.oracleReward = args.oracleReward;
-        rc.oracleCoef = curOracle;
+        rc.oracleCoef = args.oracleCoef;
 
         std::array<std::vector<algo::Transition>, 3> streams;
         algo::RolloutStats rs;
@@ -517,7 +507,7 @@ int main(int argc, char** argv) {
                 try {
                     auto batchTensors = torch_nn::transitionsToBatch(
                         all, args.gamma, args.lambda, torchDevice);
-                    learner->setLr(curLr);
+                    learner->setLr(args.lr);
                     learner->setEntCoef(args.ent);
                     auto torchStats = learner->update(batchTensors);
                     ps.epochsCompleted = torchStats.epochsCompleted;
@@ -553,6 +543,11 @@ int main(int argc, char** argv) {
                           rs.pureSelfPlayGames);
             pureStr = pbuf;
         }
+        if (rs.pimcGames > 0) {
+            char bbuf[32];
+            std::snprintf(bbuf, sizeof(bbuf), " pimc %dg", rs.pimcGames);
+            pureStr += bbuf;
+        }
 
         std::printf(
             "upd %4d | wall %.1fs learn %.2fs games %d mb %d ep %d/%d | "
@@ -562,7 +557,7 @@ int main(int argc, char** argv) {
             rs.games, args.minibatch,
             ps.epochsCompleted, args.epochs,
             rs.wins[0], rs.wins[1], rs.wins[2], margin, pureStr.c_str(), bpg, mpg,
-            curLr, ps.entropy, ps.vLoss, ps.lastEpochKL, ps.clipFraction,
+            args.lr, ps.entropy, ps.vLoss, ps.lastEpochKL, ps.clipFraction,
             actualSamples);
         std::fflush(stdout);
 

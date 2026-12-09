@@ -46,3 +46,12 @@ train.log
 *.pt
 !docs/**/*.pt
 __pycache__/
+
+# Published checkpoints (weights are intentional repo content)
+!checkpoints/
+!checkpoints/**
+
+# Sweep artifacts
+bench/out/
+bench/logs/
+*.pid
