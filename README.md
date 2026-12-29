@@ -133,35 +133,41 @@ Internal ladder (one seat vs two of the other, current build): PIMC standard bea
 
 ## Results
 
-The headline run: **24,000 PPO updates** (~6M games) on a 2014 Intel i5 Mac
-(4 logical cores, half-resource budget: 2 rollout threads + single-core learn,
-`nice 10`), league = historical snapshots + rule agent + PIMC search seats.
-Since u20000 the lr is a **fixed constant** (step size governed by the learner's
-KL early stopping, same as PerfectDouCPP); the earlier cosine-decay and oracle
-curriculum switches were removed from the code.
+The published checkpoint is **400,000** updates (`checkpoints/u400000`, lr 3e-4,
+entropy coef 0.03, oracle coef 0.2, seed 1), trained from scratch on an
+i7-13700H with an RTX 2000 Ada. Every 200 updates the policy played PlanAgent
+on 200 decks (600 games, three seats rotated). Every 500 updates it played
+PIMC 16×400 on 60 decks (180 games). Each eval re-deals the decks, so one
+point swings; the curve keeps the raw points and draws a smoothed trend.
 
-Published weights: [`checkpoints/u24000/`](checkpoints/u24000/) (actor/critic/
-optimizer + meta + full eval CSVs + curve). Resume with `--resume checkpoints/u24000`.
-The league snapshot pool (`hist_pool/`) is a training artifact and is not published.
+The final eval at update 400,000 is **WP 0.525 / ADP +0.384** vs PlanAgent and
+**WP 0.367 / ADP +0.129** vs PIMC 16×400. Three-player chance is 0.333.
 
-Denoised evals (300 games vs PlanAgent, 90 games vs PIMC 8x100 per point):
+![Paodekuai evaluation curve](checkpoints/u400000/eval_curves.png)
 
-| Segment | vs PlanAgent WP / ADP | vs PIMC(8x100) WP / ADP | chance |
-| :--- | :--- | :--- | :--- |
-| u16000–20000 (decayed lr) | 0.451 / +0.225 | 0.338 / +0.049 | 0.333 |
-| u20250–23750 (fixed lr 1.1e-4) | 0.446 / +0.219 | 0.337 / +0.064 | 0.333 |
-| u24000 (final point) | 0.447 / +0.227 | 0.300 / +0.026 | 0.333 |
+| Segment | vs PlanAgent WP / ADP | vs PIMC(16x400) WP / ADP |
+| :--- | :--- | :--- |
+| u160000–229000 | 0.503 / +0.338 | 0.360 / +0.139 |
+| u229000–377000 | 0.508 / +0.347 | 0.366 / +0.146 |
+| u377000–400000 | 0.511 / +0.350 | 0.366 / +0.155 |
+| u400000 (final point) | 0.525 / +0.384 | 0.367 / +0.129 |
 
-The policy dominates the planning rule agent and sits **at parity with PIMC
-light** (3-player chance = 1/3). Opponent-mix (PIMC 15%/35%), throughput
-(epochs 1) and lr-freeze fixes all failed to move the segment means: with this
-feature set and network size the gradient signal saturates (KL ~1e-4 even at
-lr 1.1e-4). The remaining lever is compute scale / capacity — see the GPU
-guide below; the sibling PerfectDouCPP reaches parity-plus vs DouZero only
-after 400k–500k GPU updates.
+`checkpoints/u400000/` contains `actor.pt`, `critic.pt`, Adam moments `opt.pt`,
+the league pool `hist_pool/`, both eval CSVs, `eval_curves.png`, and `meta.txt`.
+Resuming reads update 400000 and continues at **400001**. `--updates` must be
+greater than 400000, or the process exits immediately. Write to a new directory
+so `checkpoints/u400000` stays unchanged.
+
+```bash
+./build/perfectpao_train --backend cuda --updates 500000 \
+    --threads 14 --games 1024 --mb 4096 \
+    --resume checkpoints/u400000 --out ckpt_resume
+```
+
+The earlier Mac run remains at [`checkpoints/u24000/`](checkpoints/u24000/).
 
 ```
-$ ./build/perfectpao_eval --ckpt checkpoints/u24000 --decks 200 --opponent pimc --worlds 16 --iters 400 --threads 8
+$ ./build/perfectpao_eval --ckpt checkpoints/u400000 --decks 200 --opponent pimc --worlds 16 --iters 400 --threads 8
 vs PIMC(16x400) | decks 200 games 600 | WP ... ADP ... (random-chance WP = 0.333)
 ```
 
@@ -212,12 +218,12 @@ is the only step-size governor. The old `--lr-final`, `--oracle-final` and
 ./build/perfectpao_train --updates 300 --games 128 --threads 8 --out ckpt_debug
 
 # Evaluate a checkpoint against the PIMC AI (DouZero-style anchor)
-./build/perfectpao_eval --ckpt checkpoints/u24000 --decks 100 --opponent pimc --worlds 16 --iters 400 --threads 8
+./build/perfectpao_eval --ckpt checkpoints/u400000 --decks 100 --opponent pimc --worlds 16 --iters 400 --threads 8
 # ...or against the planning rule agent
-./build/perfectpao_eval --ckpt checkpoints/u24000 --decks 300 --opponent rule
+./build/perfectpao_eval --ckpt checkpoints/u400000 --decks 300 --opponent rule
 # Learning-guided search: policy seat = PIMC(light) with the actor as root prior,
 # vs two PIMC(standard) seats; --policy-pimc drops the prior (equal-budget control)
-./build/perfectpao_eval --ckpt checkpoints/u24000 --decks 40 \
+./build/perfectpao_eval --ckpt checkpoints/u400000 --decks 40 \
     --worlds 16 --iters 400 --guidance 1.0 --policy-worlds 8 --policy-iters 100
 # Recalibrate the internal anchor after any search change
 ./build/perfectpao_ladder --worlds 16 --iters 400 --decks 100 --threads 6
@@ -244,8 +250,8 @@ cross-platform (`--backend cuda`), so moving is a build + script change only:
 3. Recipe in those scripts mirrors PerfectDouCPP's benchmarked bat:
    `--backend cuda --threads 16 --games 768 --mb 2048`, eval every 200 updates
    on 300 decks, PIMC eval every 500 on 30 decks, snapshot pruning enabled.
-4. To start from the published Mac weights instead of scratch:
-   `--resume checkpoints/u24000` (architecture must match: hidden 256 / lstm 128).
+4. To start from the published weights instead of scratch:
+   `--resume checkpoints/u400000` (architecture must match: hidden 256 / lstm 128).
 
 | Script | Purpose |
 | :--- | :--- |

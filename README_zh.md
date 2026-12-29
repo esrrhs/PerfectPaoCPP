@@ -37,27 +37,35 @@
 
 ## 训练结果
 
-主力训练 **24000 轮**（约 600 万局），在 2014 Intel i5 Mac 上半资源跑完
-（4 逻辑核只用 2 个 rollout 线程 + 单核学习，nice 10）；联赛 = 历史快照 +
-规则 Agent + PIMC 搜索座位。u20000 起 **lr 恒定**（步长交给 KL 早停，与
-PerfectDouCPP 同构），余弦退火与 oracle 课程开关已从代码删除。
+发布的权重是 **40 万**轮（`checkpoints/u400000`，学习率 3e-4，熵系数 0.03，
+Oracle 系数 0.2，种子 1），在 i7-13700H + RTX 2000 Ada 上从零训完。每 200 轮
+对 PlanAgent 打 200 副牌（600 局，三个座位轮换）；每 500 轮对 PIMC 16×400
+打 60 副牌（180 局）。每次评估重新发牌，单点会晃，曲线保留原始点并画出平滑趋势。
 
-**权重已入库**：[`checkpoints/u24000/`](checkpoints/u24000/)（actor/critic/优化器
-+ meta + 全部评估 CSV + 曲线），`--resume checkpoints/u24000` 可续训；
-联赛快照池 `hist_pool/` 属训练产物不入库。
+第 40 万轮的结果：对 PlanAgent **胜率 0.525 / ADP +0.384**，对 PIMC 16×400
+**胜率 0.367 / ADP +0.129**。三人局的机会水位是 0.333。
 
-降噪评估（PlanAgent 300 局/点、PIMC 8x100 90 局/点，机会水位 0.333）：
+![跑得快评估曲线](checkpoints/u400000/eval_curves.png)
 
-| 段 | vs PlanAgent WP / ADP | vs PIMC(8x100) WP / ADP |
+| 段 | vs PlanAgent WP / ADP | vs PIMC(16x400) WP / ADP |
 | :--- | :--- | :--- |
-| u16000–20000（退火尾） | 0.451 / +0.225 | 0.338 / +0.049 |
-| u20250–23750（恒定 lr 1.1e-4） | 0.446 / +0.219 | 0.337 / +0.064 |
-| u24000（终点） | 0.447 / +0.227 | 0.300 / +0.026 |
+| u160000–229000 | 0.503 / +0.338 | 0.360 / +0.139 |
+| u229000–377000 | 0.508 / +0.347 | 0.366 / +0.146 |
+| u377000–400000 | 0.511 / +0.350 | 0.366 / +0.155 |
+| u400000（终点） | 0.525 / +0.384 | 0.367 / +0.129 |
 
-模型压制规划规则 Agent、与 PIMC light 打平。对手分布（PIMC 15%/35%）、
-吞吐（epochs 1）、lr 冻结修复都未能移动分段均值：当前特征+网络规模下梯度
-信号已饱和（lr 1.1e-4 时 KL 仍 ~1e-4）。剩余杠杆是算力/容量——见下文 GPU
-指南；兄弟项目 PerfectDouCPP 也是 40–50 万轮 GPU 训练才到对 DouZero 平线偏上。
+权重在 `checkpoints/u400000/`：`actor.pt`、`critic.pt`、Adam 动量 `opt.pt`、
+联赛对手池 `hist_pool/`、两份评估 CSV、`eval_curves.png` 和 `meta.txt`。
+从这份检查点续训会读到第 400000 轮，下一轮是 **400001**。`--updates` 必须大于
+400000，否则会立刻退出。输出写到新目录，不要覆盖 `checkpoints/u400000`。
+
+```bash
+./build/perfectpao_train --backend cuda --updates 500000 \
+    --threads 14 --games 1024 --mb 4096 \
+    --resume checkpoints/u400000 --out ckpt_resume
+```
+
+更早的 Mac 权重仍在 [`checkpoints/u24000/`](checkpoints/u24000/)。
 
 内置 AI 天梯（当前构建）：PIMC 标准档胜 PlanAgent 0.55（定牌加过牌约束过滤后
 从 0.42 提升，换搜索实现后用 `perfectpao_ladder` 重校准）；PlanAgent 胜双贪心
@@ -76,7 +84,7 @@ ctest --test-dir build --output-on-failure        # 40 项单测全绿
     --pimc-opp-prob 0.35 --pimc-opp-worlds 4 --pimc-opp-iters 60 \
     --eval-every 50 --eval-decks 100 \
     --pimc-every 250 --pimc-decks 30 --pimc-threads 1 --snapshot-every 100
-./build/perfectpao_eval --ckpt checkpoints/u24000 --decks 200 --opponent pimc \
+./build/perfectpao_eval --ckpt checkpoints/u400000 --decks 200 --opponent pimc \
     --worlds 16 --iters 400 --threads 8
 ./build/perfectpao_ladder --worlds 16 --iters 400 --decks 100 --threads 6
 python tools/plot_eval.py --csv ckpt_demo/eval_vs_rule.csv ckpt_demo/eval_vs_pimc.csv \
@@ -99,7 +107,7 @@ lr / ent / oracle 系数均为恒定常数（默认 3e-4 / 0.03 / 0.2），步�
    `resume_cuda_linux.sh`；停止用 `stop_all.bat` / `stop_all_linux.sh`
 3. 脚本配方仿兄弟项目 bat：`--backend cuda --threads 16 --games 768 --mb 2048`，
    每 200 轮 300 decks 评估、每 500 轮 30 decks PIMC 评估、快照自动 pruning
-4. 想从本机权重接着训：`--resume checkpoints/u24000`（网络结构须一致：
+4. 想从已发布权重接着训：`--resume checkpoints/u400000`（网络结构须一致：
    hidden 256 / lstm 128）
 
 ## 参考文献
