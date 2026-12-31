@@ -9,6 +9,46 @@
 
 **PerfectPaoCPP** is a high-performance, end-to-end self-play reinforcement learning and evaluation system for **Paodekuai (跑得快, Run Fast)** — the Hunan 3-player 16-card shedding card game — written natively in **pure C++20** and powered by **LibTorch**.
 
+## Results
+
+The published checkpoint is **400,000** updates (`checkpoints/u400000`, lr 3e-4,
+entropy coef 0.03, oracle coef 0.2, seed 1), trained from scratch on an
+i7-13700H with an RTX 2000 Ada. Every 200 updates the policy played PlanAgent
+on 200 decks (600 games, three seats rotated). Every 500 updates it played
+PIMC 16×400 on 60 decks (180 games). Each eval re-deals the decks, so one
+point swings; the curve keeps the raw points and draws a smoothed trend.
+
+The final eval at update 400,000 is **WP 0.525 / ADP +0.384** vs PlanAgent and
+**WP 0.367 / ADP +0.129** vs PIMC 16×400. Three-player chance is 0.333.
+
+![Paodekuai evaluation curve](checkpoints/u400000/eval_curves.png)
+
+| Segment | vs PlanAgent WP / ADP | vs PIMC(16x400) WP / ADP |
+| :--- | :--- | :--- |
+| u160000–229000 | 0.503 / +0.338 | 0.360 / +0.139 |
+| u229000–377000 | 0.508 / +0.347 | 0.366 / +0.146 |
+| u377000–400000 | 0.511 / +0.350 | 0.366 / +0.155 |
+| u400000 (final point) | 0.525 / +0.384 | 0.367 / +0.129 |
+
+`checkpoints/u400000/` contains `actor.pt`, `critic.pt`, Adam moments `opt.pt`,
+the league pool `hist_pool/`, both eval CSVs, `eval_curves.png`, and `meta.txt`.
+Resuming reads update 400000 and continues at **400001**. `--updates` must be
+greater than 400000, or the process exits immediately. Write to a new directory
+so `checkpoints/u400000` stays unchanged.
+
+```bash
+./build/perfectpao_train --backend cuda --updates 500000 \
+    --threads 14 --games 1024 --mb 4096 \
+    --resume checkpoints/u400000 --out ckpt_resume
+```
+
+The earlier Mac run remains at [`checkpoints/u24000/`](checkpoints/u24000/).
+
+```
+$ ./build/perfectpao_eval --ckpt checkpoints/u400000 --decks 200 --opponent pimc --worlds 16 --iters 400 --threads 8
+vs PIMC(16x400) | decks 200 games 600 | WP ... ADP ... (random-chance WP = 0.333)
+```
+
 ---
 
 ### Lineage & Heritage
@@ -130,46 +170,6 @@ Two asynchronous evaluation loops mirror the PerfectDouCPP↔DouZero flow:
 | `PimcAi` | **PIMC + Max^N UCB MCTS**: determinize the two hidden hands from the unseen pool, search each world with planning rollouts, aggregate root win-rates | ~7 ms (8x100) / ~50 ms (16x400) / ~180 ms (48x800) | main evaluation anchor |
 
 Internal ladder (one seat vs two of the other, current build): PIMC standard beats PlanAgent **0.55**, PlanAgent beats two greedy agents **0.49**, greedy beats random **0.68**, PlanAgent beats random **0.76**. The PIMC number moved from 0.42 to 0.55 when determinization became shown-out-constraint filtered — recalibrate with `perfectpao_ladder` after any search change, and treat ladder numbers as build-specific.
-
-## Results
-
-The published checkpoint is **400,000** updates (`checkpoints/u400000`, lr 3e-4,
-entropy coef 0.03, oracle coef 0.2, seed 1), trained from scratch on an
-i7-13700H with an RTX 2000 Ada. Every 200 updates the policy played PlanAgent
-on 200 decks (600 games, three seats rotated). Every 500 updates it played
-PIMC 16×400 on 60 decks (180 games). Each eval re-deals the decks, so one
-point swings; the curve keeps the raw points and draws a smoothed trend.
-
-The final eval at update 400,000 is **WP 0.525 / ADP +0.384** vs PlanAgent and
-**WP 0.367 / ADP +0.129** vs PIMC 16×400. Three-player chance is 0.333.
-
-![Paodekuai evaluation curve](checkpoints/u400000/eval_curves.png)
-
-| Segment | vs PlanAgent WP / ADP | vs PIMC(16x400) WP / ADP |
-| :--- | :--- | :--- |
-| u160000–229000 | 0.503 / +0.338 | 0.360 / +0.139 |
-| u229000–377000 | 0.508 / +0.347 | 0.366 / +0.146 |
-| u377000–400000 | 0.511 / +0.350 | 0.366 / +0.155 |
-| u400000 (final point) | 0.525 / +0.384 | 0.367 / +0.129 |
-
-`checkpoints/u400000/` contains `actor.pt`, `critic.pt`, Adam moments `opt.pt`,
-the league pool `hist_pool/`, both eval CSVs, `eval_curves.png`, and `meta.txt`.
-Resuming reads update 400000 and continues at **400001**. `--updates` must be
-greater than 400000, or the process exits immediately. Write to a new directory
-so `checkpoints/u400000` stays unchanged.
-
-```bash
-./build/perfectpao_train --backend cuda --updates 500000 \
-    --threads 14 --games 1024 --mb 4096 \
-    --resume checkpoints/u400000 --out ckpt_resume
-```
-
-The earlier Mac run remains at [`checkpoints/u24000/`](checkpoints/u24000/).
-
-```
-$ ./build/perfectpao_eval --ckpt checkpoints/u400000 --decks 200 --opponent pimc --worlds 16 --iters 400 --threads 8
-vs PIMC(16x400) | decks 200 games 600 | WP ... ADP ... (random-chance WP = 0.333)
-```
 
 ## Build & Test
 
